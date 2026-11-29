@@ -15,10 +15,15 @@ export class AgentService {
    * Sanitização de visualização do módulo (mascaramento de senhas e ocultação de prompt para CLIENT)
    */
   public static sanitizeModule(m: any, isClient: boolean = false, isVisitor: boolean = false) {
+    const decryptedPwd = m.authPassword ? decryptSecret(m.authPassword) || m.authPassword : null;
+    const hasValidAuthPassword = Boolean(
+      decryptedPwd && decryptedPwd.trim().length > 0 && !isMaskedSecret(decryptedPwd)
+    );
     const item = {
       ...m,
       code: m.code || `agent-${m.id.slice(-6)}`,
-      authPassword: m.authPassword ? maskSecret(m.authPassword) : null,
+      authPassword: hasValidAuthPassword ? maskSecret(decryptedPwd!) : null,
+      hasValidAuthPassword,
     };
     if (isClient) {
       delete (item as any).systemPrompt;
@@ -26,6 +31,7 @@ export class AgentService {
     if (isVisitor) {
       delete item.authUsername;
       delete item.authPassword;
+      delete (item as any).hasValidAuthPassword;
     }
     return item;
   }

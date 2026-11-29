@@ -220,6 +220,238 @@ describe('🧪 Suíte de Testes: Autenticação de Scraping, Telemetria e Auto-T
         expect.anything()
       );
     });
+
+    it('discoverSameOriginInternalLinks deve listar rotas internas da URL alvo e bloquear /logout, /sair, /login e domínios externos', () => {
+      const baseUrl = 'https://portal-auditia.med.br/dashboard';
+      const html = `
+        <html>
+          <body>
+            <nav>
+              <a href="/dashboard#topo">Painel</a>
+              <a href="/pacientes">Pacientes</a>
+              <a href="/prontuarios/">Prontuários</a>
+              <a href="/campanhas-publicitarias">Campanhas</a>
+              <a href="/logout">Sair do Sistema</a>
+              <a href="/auth/sair">Desconectar</a>
+              <a href="/login">Voltar ao Login</a>
+              <a href="/usuarios?action=delete&id=1">Excluir</a>
+              <a href="/api/v1/pacientes">API JSON</a>
+              <a href="/assets/logo.png">Logo</a>
+              <a href="https://externo.com.br/pagina">Site Externo</a>
+            </nav>
+          </body>
+        </html>
+      `;
+
+      const links = ScraperService.discoverSameOriginInternalLinks(baseUrl, html);
+      expect(links).toEqual([
+        'https://portal-auditia.med.br/dashboard',
+        'https://portal-auditia.med.br/pacientes',
+        'https://portal-auditia.med.br/prontuarios',
+        'https://portal-auditia.med.br/campanhas-publicitarias',
+      ]);
+    });
+
+    it('consolidateMultiPageResults e ClientScraperService devem consolidar múltiplas páginas pós-login e logar AUTH_SUCCESS + NAVIGATION na telemetria', async () => {
+      const p1 = ScraperService.processHtml(
+        'https://portal-auditia.med.br/dashboard',
+        '<html><head><title>Painel Clínico</title></head><body><h1>Painel Clínico</h1><p>Responsável técnico CRM-SP 123456 RQE 4321.</p></body></html>',
+        'PUPPETEER'
+      );
+      const p2 = ScraperService.processHtml(
+        'https://portal-auditia.med.br/campanhas',
+        '<html><head><title>Campanhas Ativas</title></head><body><h2>Promoção Especial</h2><p>Fotos de antes e depois com 50% de desconto garantido!</p></body></html>',
+        'PUPPETEER'
+      );
+
+      const consolidated = ScraperService.consolidateMultiPageResults(
+        'https://portal-auditia.med.br/login',
+        [
+          {
+            result: p1,
+            info: {
+              step: 1,
+              url: 'https://portal-auditia.med.br/dashboard',
+              title: p1.title,
+              statusCode: 200,
+              charsExtracted: p1.cleanMarkdown.length,
+              linksDiscovered: 1,
+              durationMs: 120,
+            },
+          },
+          {
+            result: p2,
+            info: {
+              step: 2,
+              url: 'https://portal-auditia.med.br/campanhas',
+              title: p2.title,
+              statusCode: 200,
+              charsExtracted: p2.cleanMarkdown.length,
+              linksDiscovered: 0,
+              durationMs: 95,
+            },
+          },
+        ],
+        'PUPPETEER',
+        {
+          authSuccess: true,
+          loginDetected: true,
+          authenticatedUrl: 'https://portal-auditia.med.br/dashboard',
+        }
+      );
+
+      expect(consolidated.navigatedPages).toHaveLength(2);
+      expect(consolidated.cleanMarkdown).toContain('[Página Auditada 1/2] Painel Clínico');
+      expect(consolidated.cleanMarkdown).toContain('[Página Auditada 2/2] Campanhas Ativas');
+      expect(consolidated.extractedEntities.crms.some((c) => c.includes('123456'))).toBe(true);
+      expect(consolidated.extractedEntities.hasBeforeAfterMention).toBe(true);
+      expect(consolidated.detectedTags).toEqual(expect.arrayContaining(['CFM', 'PUBLICIDADE']));
+
+      vi.spyOn(ScraperService, 'scrape').mockImplementationOnce(async () => {
+        // Simula o fluxo em tempo real do ScraperService disparando eventos ao observer
+        const runObs = (ScraperService as any).emitTelemetryEvent?.bind(ScraperService);
+        if (runObs) {
+          await runObs({
+            type: 'AUTH_SUCCESS',
+            loginUrl: 'https://portal-auditia.med.br/login',
+            authenticatedUrl: 'https://portal-auditia.med.br/dashboard',
+            username: 'auditor-aurora',
+            loginDetected: true,
+            engine: 'PUPPETEER',
+            timestamp: new Date().toISOString(),
+          });
+          for (const nav of consolidated.navigatedPages!) {
+            await runObs({
+              type: 'PAGE_NAVIGATION',
+              step: nav.step,
+              totalQueued: 2,
+              url: nav.url,
+              title: nav.title,
+              statusCode: nav.statusCode,
+              charsExtracted: nav.charsExtracted,
+              linksDiscovered: nav.linksDiscovered,
+              durationMs: nav.durationMs,
+              authenticated: true,
+              engine: 'PUPPETEER',
+              timestamp: new Date().toISOString(),
+            });
+          }
+          await runObs({
+            type: 'CRAWL_SUMMARY',
+            targetUrl: 'https://portal-auditia.med.br/login',
+            authenticated: true,
+            totalPagesVisited: 2,
+            navigatedPages: consolidated.navigatedPages!,
+            totalChars: consolidated.cleanMarkdown.length,
+            engine: 'PUPPETEER',
+            timestamp: new Date().toISOString(),
+          });
+        }
+        return consolidated;
+      });
+
+      const systemLogSpy = vi.spyOn(prisma.systemLog, 'create').mockResolvedValue({ id: 'log-1' } as any);
+      vi.spyOn(prisma.moduleScrapeData, 'create').mockResolvedValue({ id: 'mod-scrape-multi' } as any);
+
+      const scrapeRes = await ClientScraperService.scrapeClientAsset({
+        url: 'https://portal-auditia.med.br/login',
+        moduleId: 'mod-auditia',
+        correlationId: 'audit-report-999',
+        auth: {
+          hasAuth: true,
+          username: 'auditor-aurora',
+          password: 'SenhaRealForte!2026',
+        },
+      });
+
+      expect(scrapeRes.authSuccess).toBe(true);
+      expect(scrapeRes.navigatedPages).toHaveLength(2);
+      expect(scrapeRes.telemetryLogged).toBe(true);
+
+      const loggedMessages = systemLogSpy.mock.calls.map((c: any) => c[0]?.data?.message || '');
+      expect(loggedMessages.some((m: string) => m.includes('[SCRAPER] [AUTH_SUCCESS]'))).toBe(true);
+      expect(
+        loggedMessages.filter((m: string) => m.includes('[SCRAPER] [NAVIGATION]')).length
+      ).toBe(2);
+      expect(
+        loggedMessages.some((m: string) => m.includes('[SCRAPER] [NAVIGATION_COMPLETE]'))
+      ).toBe(true);
+    });
+
+    it('sanitizeModule deve retornar authPassword=null se o valor salvo no banco for uma máscara corrompida e ClientScraperService deve bloquear auditoria da tela de login sem senha ou com login recusado', async () => {
+      const corruptedEncrypted = encryptSecret('••••••••')!;
+      const sanitizedCorrupted = AgentService.sanitizeModule({
+        id: '6b0a182e55ade23441b9b554',
+        name: 'AuditAI',
+        code: 'auditai-mwzn1hyd',
+        hasAuth: true,
+        authUsername: 'auditor-aurora',
+        authPassword: corruptedEncrypted,
+      });
+      expect(sanitizedCorrupted.authPassword).toBeNull();
+      expect((sanitizedCorrupted as any).hasValidAuthPassword).toBe(false);
+
+      const validEncrypted = encryptSecret('SenhaRealDoAuditor#99')!;
+      const sanitizedValid = AgentService.sanitizeModule({
+        id: '6b0a182e55ade23441b9b554',
+        name: 'AuditAI',
+        code: 'auditai-mwzn1hyd',
+        hasAuth: true,
+        authUsername: 'auditor-aurora',
+        authPassword: validEncrypted,
+      });
+      expect(sanitizedValid.authPassword).toBe('••••••••');
+      expect((sanitizedValid as any).hasValidAuthPassword).toBe(true);
+
+      vi.spyOn(prisma.systemLog, 'create').mockResolvedValue({ id: 'log-err' } as any);
+
+      // 1. Sem senha válida -> bloqueia imediatamente com [AUTH_CREDENTIALS_MISSING]
+      await expect(
+        ClientScraperService.scrapeClientAsset({
+          url: 'https://portal-auditia.med.br/login',
+          auth: {
+            hasAuth: true,
+            username: 'auditor-aurora',
+            password: '••••••••',
+          },
+        })
+      ).rejects.toThrow(/\[AUTH_CREDENTIALS_MISSING\]/);
+
+      // 2. Login recusado (401 Acesso recusado) -> bloqueia com [AUTH_LOGIN_FAILED] sem auditar /login
+      vi.spyOn(ScraperService, 'scrape').mockResolvedValueOnce({
+        url: 'https://portal-auditia.med.br/login',
+        mode: 'PUPPETEER',
+        title: 'Acesso à Plataforma · AuditIA',
+        rawHtmlLength: 2700,
+        cleanMarkdown: '# Entrar no AuditIA',
+        tokensEstimatedRaw: 600,
+        tokensEstimatedClean: 50,
+        tokensSavedPercentage: 90,
+        detectedTags: ['CFM'],
+        extractedEntities: {
+          crms: [],
+          rqes: [],
+          states: [],
+          hasBeforeAfterMention: false,
+          hasPromotionalPricing: false,
+          hasGuaranteedResultMention: false,
+        },
+        loginDetected: true,
+        authSuccess: false,
+        authErrorReason: 'Acesso recusado · AuditIA',
+      } as any);
+
+      await expect(
+        ClientScraperService.scrapeClientAsset({
+          url: 'https://portal-auditia.med.br/login',
+          auth: {
+            hasAuth: true,
+            username: 'auditor-aurora',
+            password: 'senha-incorreta',
+          },
+        })
+      ).rejects.toThrow(/\[AUTH_LOGIN_FAILED\].*Acesso recusado/);
+    });
   });
 
   describe('T38: Otimização de Busca dos Chunks RAG com Tags Dinâmicas', () => {

@@ -28,13 +28,15 @@ export class FirecrawlService {
     url: string,
     moduleId?: string,
     clientId?: string,
-    auth?: { hasAuth?: boolean; username?: string; password?: string }
+    auth?: { hasAuth?: boolean; username?: string; password?: string },
+    correlationId?: string
   ): Promise<FirecrawlScrapeResult> {
     return ClientScraperService.scrapeClientAsset({
       url,
       moduleId,
       clientId,
-      auth,
+      ...(auth !== undefined ? { auth } : {}),
+      ...(correlationId !== undefined ? { correlationId } : {}),
     });
   }
 }

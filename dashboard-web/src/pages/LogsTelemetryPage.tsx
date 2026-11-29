@@ -962,8 +962,52 @@ export const LogsTelemetryPage: React.FC = () => {
                         </div>
                       )}
 
+                      {/* Visualizador Estruturado para Autenticação Bem-Sucedida no Scraper */}
+                      {parsedDetails?.event === 'AUTH_SUCCESS' && (
+                        <div className="mt-1.5 p-2 bg-[#080d1a] border border-emerald-900/60 rounded-xl space-y-1 font-mono text-[11px]">
+                          <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider block">
+                            🔐 Sessão Autenticada Estabelecida ({parsedDetails.engine || 'PUPPETEER'}):
+                          </span>
+                          <div className="flex flex-wrap gap-1.5 text-[10px]">
+                            {parsedDetails.username && (
+                              <span className="px-2 py-0.5 rounded bg-emerald-950/60 border border-emerald-800/50 text-emerald-300">
+                                👤 Usuário: {parsedDetails.username}
+                              </span>
+                            )}
+                            {parsedDetails.authenticatedUrl && (
+                              <span className="px-2 py-0.5 rounded bg-cyan-950/60 border border-cyan-800/50 text-cyan-300">
+                                🎯 Destino: {parsedDetails.authenticatedUrl}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Visualizador Estruturado para Resumo de Navegação Multipágina */}
+                      {Array.isArray(parsedDetails?.navigatedPages) && parsedDetails.navigatedPages.length > 0 && (
+                        <div className="mt-1.5 p-2 bg-[#080d1a] border border-cyan-900/50 rounded-xl space-y-1.5 font-mono text-[11px]">
+                          <span className="text-[10px] font-bold text-cyan-400 uppercase tracking-wider block">
+                            🗺️ Rotas Navegadas na Varredura ({parsedDetails.navigatedPages.length}):
+                          </span>
+                          <div className="flex flex-wrap gap-1.5">
+                            {parsedDetails.navigatedPages.map((nav: any, idx: number) => (
+                              <span
+                                key={idx}
+                                className="px-2 py-0.5 rounded bg-cyan-950/50 border border-cyan-800/50 text-cyan-200 text-[10px]"
+                              >
+                                #{nav.step || idx + 1} {nav.url} ({nav.charsExtracted || 0} chars)
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
                       {/* Detalhes Genéricos */}
-                      {l.details && !parsedDetails?.normsAndFilesUsed && !parsedDetails?.sourcesUsed && (
+                      {l.details &&
+                        !parsedDetails?.normsAndFilesUsed &&
+                        !parsedDetails?.sourcesUsed &&
+                        parsedDetails?.event !== 'AUTH_SUCCESS' &&
+                        !(Array.isArray(parsedDetails?.navigatedPages) && parsedDetails.navigatedPages.length > 0) && (
                         <div className="mt-1 text-[11px] text-slate-400 bg-[#080d1a] border border-slate-800/80 rounded px-2.5 py-1 font-mono inline-block max-w-full overflow-x-auto">
                           {l.details}
                         </div>
