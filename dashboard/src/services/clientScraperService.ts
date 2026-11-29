@@ -5,6 +5,7 @@ import { env } from '../config/env.js';
 import {
   ScraperService,
   NavigatedPageInfo,
+  ScrapedPageUnit,
   ConfirmationActionInfo,
   ScrapeTelemetryEvent,
 } from './scraperService.js';
@@ -50,6 +51,7 @@ export interface ClientScrapeResult {
   loginDetected?: boolean;
   authenticatedUrl?: string;
   navigatedPages?: NavigatedPageInfo[];
+  scrapedPages?: ScrapedPageUnit[];
   confirmationsClicked?: ConfirmationActionInfo[];
   telemetryLogged?: boolean;
 }
@@ -137,6 +139,7 @@ export class ClientScraperService {
     let loginDetected = false;
     let authenticatedUrl: string | undefined;
     let navigatedPages: NavigatedPageInfo[] = [];
+    let scrapedPages: ScrapedPageUnit[] = [];
     let confirmationsClicked: ConfirmationActionInfo[] = [];
     let authTelemetryEmitted = false;
     let navigationTelemetryEmitted = false;
@@ -257,7 +260,7 @@ export class ClientScraperService {
           level: 'INFO',
           module: 'SCRAPER',
           correlationId: effectiveCorrelationId,
-          message: `🧭 [SCRAPER] [NAVIGATION] Tela [${event.step}/${event.totalQueued}]${originTag} raspada: ${event.url} — "${event.title}" (${event.charsExtracted} chars${event.tableLinksCount ? ` | 📋 ${event.tableLinksCount} links de tabela` : event.linksDiscovered > 0 ? ` | +${event.linksDiscovered} rotas` : ''} | ${event.durationMs}ms)`,
+          message: `🧭 [SCRAPER] [NAVIGATION] Tela [${event.step}/${event.totalQueued}]${originTag} raspada: ${event.url} — "${event.title}" (${event.charsExtracted} chars${event.detectedTags && event.detectedTags.length > 0 ? ` | 🏷️ Tags: [${event.detectedTags.join(', ')}]` : ''}${event.tableLinksCount ? ` | 📋 ${event.tableLinksCount} links de tabela` : event.linksDiscovered > 0 ? ` | +${event.linksDiscovered} rotas` : ''} | ${event.durationMs}ms)`,
           details: JSON.stringify({
             event: 'PAGE_NAVIGATION',
             step: event.step,
@@ -266,6 +269,7 @@ export class ClientScraperService {
             title: event.title,
             origin: event.origin,
             linkLabel: event.linkLabel,
+            detectedTags: event.detectedTags || [],
             statusCode: event.statusCode,
             charsExtracted: event.charsExtracted,
             linksDiscovered: event.linksDiscovered,
@@ -413,6 +417,7 @@ export class ClientScraperService {
           loginDetected = !!scrapeResult.loginDetected;
           authenticatedUrl = scrapeResult.authenticatedUrl;
           confirmationsClicked = scrapeResult.confirmationsClicked || [];
+          scrapedPages = scrapeResult.scrapedPages || [];
           navigatedPages =
             scrapeResult.navigatedPages && scrapeResult.navigatedPages.length > 0
               ? scrapeResult.navigatedPages
@@ -630,6 +635,7 @@ export class ClientScraperService {
       loginDetected,
       authenticatedUrl,
       navigatedPages,
+      scrapedPages,
       confirmationsClicked,
       telemetryLogged: authTelemetryEmitted || navigationTelemetryEmitted,
     };

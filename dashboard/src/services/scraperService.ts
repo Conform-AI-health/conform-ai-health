@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import crypto from 'node:crypto';
 import axios from 'axios';
 import * as cheerio from 'cheerio';
 import { ExtractionMode } from '@prisma/client';
@@ -29,7 +30,30 @@ export interface NavigatedPageInfo {
   origin?: NavigationOrigin;
   linkLabel?: string;
   confirmationClicked?: string;
+  detectedTags?: string[];
+  contentHash?: string;
   durationMs: number;
+}
+
+export interface ScrapedPageUnit {
+  step: number;
+  url: string;
+  title: string;
+  origin?: NavigationOrigin;
+  linkLabel?: string;
+  contentHash: string;
+  rawHtmlLength: number;
+  cleanMarkdown: string;
+  detectedTags: string[];
+  extractedEntities: {
+    extractionCompleted?: boolean;
+    crms: string[];
+    rqes: string[];
+    states: string[];
+    hasBeforeAfterMention: boolean;
+    hasPromotionalPricing: boolean;
+    hasGuaranteedResultMention: boolean;
+  };
 }
 
 export interface ConfirmationActionInfo {
@@ -85,6 +109,7 @@ export type ScrapeTelemetryEvent =
       tableLinksCount?: number;
       origin?: NavigationOrigin;
       linkLabel?: string;
+      detectedTags?: string[];
       durationMs: number;
       authenticated: boolean;
       engine: 'PUPPETEER' | 'CHEERIO' | 'FIRECRAWL_API';
@@ -137,6 +162,7 @@ export interface ScrapeResult {
   authErrorReason?: string;
   authenticatedUrl?: string;
   navigatedPages?: NavigatedPageInfo[];
+  scrapedPages?: ScrapedPageUnit[];
   confirmationsClicked?: ConfirmationActionInfo[];
 }
 
@@ -1270,6 +1296,29 @@ export class ScraperService {
       return this.processHtml(targetUrl, '', mode, undefined, authMeta);
     }
 
+    const scrapedPages: ScrapedPageUnit[] = pages.map(({ result, info }, idx) => {
+      const cleanMd = result.cleanMarkdown.trim();
+      const pageHash = crypto.createHash('sha256').update(cleanMd, 'utf8').digest('hex');
+      const pageTags =
+        result.detectedTags && result.detectedTags.length > 0
+          ? result.detectedTags
+          : this.detectRegulatoryTags(cleanMd, '');
+      info.detectedTags = pageTags;
+      info.contentHash = pageHash;
+      return {
+        step: info.step || idx + 1,
+        url: info.url,
+        title: info.title || result.title,
+        origin: info.origin,
+        linkLabel: info.linkLabel,
+        contentHash: pageHash,
+        rawHtmlLength: result.rawHtmlLength,
+        cleanMarkdown: cleanMd,
+        detectedTags: pageTags,
+        extractedEntities: result.extractedEntities,
+      };
+    });
+
     const navigatedPages = pages.map((p) => p.info);
     if (pages.length === 1) {
       const single = pages[0].result;
@@ -1280,6 +1329,7 @@ export class ScraperService {
         loginDetected: authMeta?.loginDetected ?? single.loginDetected,
         authenticatedUrl: authMeta?.authenticatedUrl || pages[0].info.url,
         navigatedPages,
+        scrapedPages,
         confirmationsClicked: authMeta?.confirmationsClicked,
       };
     }
@@ -1296,7 +1346,7 @@ export class ScraperService {
           : 'Rota Interna';
       return [
         `## [Página Auditada ${idx + 1}/${pages.length}] ${info.title}`,
-        `URL Navegada: ${info.url} | Origem: ${originLabel}${info.linkLabel ? ` (${info.linkLabel})` : ''}`,
+        `URL Navegada: ${info.url} | Origem: ${originLabel}${info.linkLabel ? ` (${info.linkLabel})` : ''} | Tags da Página: [${(info.detectedTags || result.detectedTags || []).join(', ')}]`,
         '',
         result.cleanMarkdown.trim(),
       ].join('\n');
@@ -1355,6 +1405,7 @@ export class ScraperService {
       loginDetected: authMeta?.loginDetected,
       authenticatedUrl: authMeta?.authenticatedUrl || pages[0].info.url,
       navigatedPages,
+      scrapedPages,
       confirmationsClicked: authMeta?.confirmationsClicked,
     };
   }
@@ -2276,6 +2327,7 @@ export class ScraperService {
         linksDiscovered: landingLinksMeta.newlyQueued,
         tableLinksCount: landingLinksMeta.tableLinksCount,
         origin: loginDetected ? 'POST_LOGIN' : 'INITIAL',
+        detectedTags: landingResult.detectedTags,
         durationMs: Date.now() - initialStepStart,
       };
       collectedPages.push({ result: landingResult, info: landingInfo });
@@ -2291,6 +2343,7 @@ export class ScraperService {
         linksDiscovered: landingInfo.linksDiscovered,
         tableLinksCount: landingInfo.tableLinksCount,
         origin: landingInfo.origin,
+        detectedTags: landingResult.detectedTags,
         durationMs: landingInfo.durationMs,
         authenticated: true,
         engine: 'PUPPETEER',
@@ -2337,6 +2390,7 @@ export class ScraperService {
           tableLinksCount: postConfirmLinksMeta.tableLinksCount,
           origin: 'CONFIRMATION_BUTTON',
           linkLabel: gateOnLanding.buttonText,
+          detectedTags: postConfirmResult.detectedTags,
           durationMs: Date.now() - postConfirmStart,
         };
         collectedPages.push({ result: postConfirmResult, info: postConfirmInfo });
@@ -2353,6 +2407,7 @@ export class ScraperService {
           tableLinksCount: postConfirmInfo.tableLinksCount,
           origin: 'CONFIRMATION_BUTTON',
           linkLabel: gateOnLanding.buttonText,
+          detectedTags: postConfirmResult.detectedTags,
           durationMs: postConfirmInfo.durationMs,
           authenticated: true,
           engine: 'PUPPETEER',
@@ -2457,6 +2512,7 @@ export class ScraperService {
             tableLinksCount: subLinksMeta.tableLinksCount,
             origin: nextItem.origin,
             linkLabel: nextItem.label,
+            detectedTags: subResult.detectedTags,
             ...(subGate.clicked ? { confirmationClicked: subGate.buttonText } : {}),
             durationMs: Date.now() - stepStart,
           };
@@ -2474,6 +2530,7 @@ export class ScraperService {
             tableLinksCount: subInfo.tableLinksCount,
             origin: nextItem.origin,
             linkLabel: nextItem.label,
+            detectedTags: subResult.detectedTags,
             durationMs: subInfo.durationMs,
             authenticated: true,
             engine: 'PUPPETEER',

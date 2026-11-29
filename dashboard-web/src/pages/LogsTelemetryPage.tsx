@@ -1081,6 +1081,70 @@ export const LogsTelemetryPage: React.FC = () => {
                         </div>
                       )}
 
+                      {/* Visualizador Estruturado para Tageamento Individual por Página */}
+                      {Array.isArray(parsedDetails?.pageTagBreakdown) && parsedDetails.pageTagBreakdown.length > 0 && (
+                        <div className="mt-1.5 p-2.5 bg-[#080d1a] border border-emerald-900/50 rounded-xl space-y-1.5 font-mono text-[11px]">
+                          <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider block">
+                            🏷️ Tageamento Regulatório por Página ({parsedDetails.pageTagBreakdown.length}):
+                          </span>
+                          <div className="space-y-1">
+                            {parsedDetails.pageTagBreakdown.map((pt: any, ptIdx: number) => (
+                              <div
+                                key={ptIdx}
+                                className="px-2 py-1 rounded bg-emerald-950/30 border border-emerald-800/40 text-slate-200 text-[10px] flex flex-wrap items-center justify-between gap-2"
+                              >
+                                <span className="truncate max-w-[60%]">
+                                  #{pt.step || ptIdx + 1} {pt.title} <span className="text-slate-400">({pt.url})</span>
+                                </span>
+                                <span className="flex flex-wrap gap-1">
+                                  {(pt.detectedTags || []).map((t: string, ti: number) => (
+                                    <span
+                                      key={ti}
+                                      className="px-1.5 py-0.5 rounded bg-emerald-950/80 border border-emerald-700/60 text-emerald-300 font-bold"
+                                    >
+                                      {t}
+                                    </span>
+                                  ))}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Visualizador Estruturado para Auditoria Normativa Individual por Página */}
+                      {Array.isArray(parsedDetails?.perPageAudits) && parsedDetails.perPageAudits.length > 1 && (
+                        <div className="mt-1.5 p-2.5 bg-[#080d1a] border border-purple-900/60 rounded-xl space-y-1.5 font-mono text-[11px]">
+                          <span className="text-[10px] font-bold text-purple-400 uppercase tracking-wider block">
+                            ⚖️ Auditoria com Normas por Página ({parsedDetails.perPageAudits.length} páginas únicas avaliadas):
+                          </span>
+                          <div className="space-y-1">
+                            {parsedDetails.perPageAudits.map((pa: any, paIdx: number) => (
+                              <div
+                                key={paIdx}
+                                className="px-2 py-1 rounded bg-purple-950/30 border border-purple-800/40 text-slate-200 text-[10px] flex flex-wrap items-center justify-between gap-2"
+                              >
+                                <span>
+                                  #{pa.step} <strong className="text-white">{pa.title}</strong>{' '}
+                                  <span className="text-slate-400">({pa.normsCount} normas • Tags: {(pa.tags || []).join(', ')})</span>
+                                </span>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded font-bold ${
+                                    pa.verdict === 'CONFORME'
+                                      ? 'bg-emerald-950 text-emerald-300 border border-emerald-800/50'
+                                      : pa.verdict === 'NAO_CONFORME'
+                                      ? 'bg-rose-950 text-rose-300 border border-rose-800/50'
+                                      : 'bg-amber-950 text-amber-300 border border-amber-800/50'
+                                  }`}
+                                >
+                                  {pa.verdict} ({pa.score}/100)
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
                       {/* Detalhes Genéricos */}
                       {l.details &&
                         !parsedDetails?.normsAndFilesUsed &&
@@ -1088,6 +1152,8 @@ export const LogsTelemetryPage: React.FC = () => {
                         parsedDetails?.event !== 'AUTH_SUCCESS' &&
                         parsedDetails?.event !== 'CONFIRMATION_CLICK' &&
                         parsedDetails?.event !== 'TABLE_LINKS_DISCOVERED' &&
+                        !(Array.isArray(parsedDetails?.pageTagBreakdown) && parsedDetails.pageTagBreakdown.length > 0) &&
+                        !(Array.isArray(parsedDetails?.perPageAudits) && parsedDetails.perPageAudits.length > 1) &&
                         !(Array.isArray(parsedDetails?.navigatedPages) && parsedDetails.navigatedPages.length > 0) && (
                         <div className="mt-1 text-[11px] text-slate-400 bg-[#080d1a] border border-slate-800/80 rounded px-2.5 py-1 font-mono inline-block max-w-full overflow-x-auto">
                           {l.details}
@@ -1243,6 +1309,36 @@ export const LogsTelemetryPage: React.FC = () => {
                       <span className="text-[10px] text-slate-400 block mt-0.5">
                         Acionado via: <span className="text-slate-200 font-medium">{scr.linkLabel}</span>
                       </span>
+                    )}
+                    {Array.isArray(scr.detectedTags) && scr.detectedTags.length > 0 && (
+                      <div className="flex flex-wrap gap-1 mt-1.5">
+                        {scr.detectedTags.map((tag: string, tIdx: number) => (
+                          <span
+                            key={tIdx}
+                            className="px-1.5 py-0.5 rounded bg-emerald-950/70 border border-emerald-800/50 text-emerald-300 text-[9px] font-mono font-bold"
+                          >
+                            🏷️ {tag}
+                          </span>
+                        ))}
+                        {typeof scr.normsCount === 'number' && (
+                          <span className="px-1.5 py-0.5 rounded bg-teal-950/70 border border-teal-800/50 text-teal-300 text-[9px] font-mono font-bold">
+                            📚 {scr.normsCount} normas
+                          </span>
+                        )}
+                        {scr.verdict && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold ${
+                              scr.verdict === 'CONFORME'
+                                ? 'bg-emerald-950 text-emerald-300 border border-emerald-700/60'
+                                : scr.verdict === 'NAO_CONFORME'
+                                ? 'bg-rose-950 text-rose-300 border border-rose-700/60'
+                                : 'bg-amber-950 text-amber-300 border border-amber-700/60'
+                            }`}
+                          >
+                            ⚖️ {scr.verdict} ({scr.score}/100)
+                          </span>
+                        )}
+                      </div>
                     )}
                   </div>
                   <div className="text-right shrink-0 space-y-1">
