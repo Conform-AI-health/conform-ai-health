@@ -8,7 +8,33 @@ export class SystemLogRepository {
       const log = await prisma.systemLog.create({ data });
       publishTelemetryEvent('SYSTEM_LOG');
       return log;
-    } catch {
+    } catch (err: any) {
+      if (String(err?.message || '').includes('Transactions are not supported')) {
+        try {
+          const nowIso =
+            data.createdAt instanceof Date
+              ? data.createdAt.toISOString()
+              : typeof data.createdAt === 'string'
+              ? data.createdAt
+              : new Date().toISOString();
+          await (prisma as any).$runCommandRaw({
+            insert: 'system_logs',
+            documents: [
+              {
+                level: data.level,
+                message: data.message,
+                module: data.module,
+                ...(data.correlationId ? { correlationId: data.correlationId } : {}),
+                ...(data.details ? { details: data.details } : {}),
+                createdAt: { $date: nowIso },
+              },
+            ],
+          });
+          publishTelemetryEvent('SYSTEM_LOG');
+        } catch {
+          // Ignora falha secundária de log
+        }
+      }
       return null;
     }
   }

@@ -48,7 +48,7 @@ export class OllamaProvider implements IAIProvider {
       );
 
       const secureAudit = AIGuardrails.generateSecureAuditBlock(
-        scrape.cleanMarkdown.substring(0, 6000),
+        scrape.cleanMarkdown.substring(0, 14000),
         scrape.url
       );
       const groundingInstructions = AIGuardrails.buildGroundingPromptInstructions(agentContext.activeNorms);

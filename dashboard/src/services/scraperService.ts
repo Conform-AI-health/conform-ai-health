@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import axios from 'axios';
 import * as cheerio from 'cheerio';
 import { ExtractionMode } from '@prisma/client';
@@ -9,6 +10,70 @@ import {
   validateContentHasTagAndLawData as validateContentTagAndLaw,
   isExplicitlyRevokedNorm as isExplicitlyRevokedNormShared,
 } from '../shared/normTopics.js';
+
+export interface NavigatedPageInfo {
+  step: number;
+  url: string;
+  title: string;
+  statusCode: number;
+  charsExtracted: number;
+  linksDiscovered: number;
+  durationMs: number;
+}
+
+export type ScrapeTelemetryEvent =
+  | {
+      type: 'AUTH_SUCCESS';
+      loginUrl: string;
+      authenticatedUrl: string;
+      username?: string;
+      loginDetected: boolean;
+      engine: 'PUPPETEER' | 'CHEERIO' | 'FIRECRAWL_API';
+      timestamp: string;
+    }
+  | {
+      type: 'AUTH_FAILED';
+      loginUrl: string;
+      username?: string;
+      reason: string;
+      engine: 'PUPPETEER' | 'CHEERIO';
+      timestamp: string;
+    }
+  | {
+      type: 'PAGE_NAVIGATION';
+      step: number;
+      totalQueued: number;
+      url: string;
+      title: string;
+      statusCode: number;
+      charsExtracted: number;
+      linksDiscovered: number;
+      durationMs: number;
+      authenticated: boolean;
+      engine: 'PUPPETEER' | 'CHEERIO' | 'FIRECRAWL_API';
+      timestamp: string;
+    }
+  | {
+      type: 'NAVIGATION_WARN';
+      url: string;
+      reason: string;
+      timestamp: string;
+    }
+  | {
+      type: 'CRAWL_SUMMARY';
+      targetUrl: string;
+      authenticated: boolean;
+      totalPagesVisited: number;
+      navigatedPages: NavigatedPageInfo[];
+      totalChars: number;
+      engine: 'PUPPETEER' | 'CHEERIO' | 'FIRECRAWL_API';
+      timestamp: string;
+    };
+
+export type ScrapeTelemetryObserver = (event: ScrapeTelemetryEvent) => void | Promise<void>;
+
+const scrapeTelemetryStorage = new AsyncLocalStorage<ScrapeTelemetryObserver>();
+const MAX_AUTHENTICATED_CRAWL_PAGES = 10;
 
 export interface ScrapeResult {
   url: string;
@@ -31,6 +96,9 @@ export interface ScrapeResult {
   };
   authSuccess?: boolean;
   loginDetected?: boolean;
+  authErrorReason?: string;
+  authenticatedUrl?: string;
+  navigatedPages?: NavigatedPageInfo[];
 }
 
 export class ScraperService {
@@ -974,9 +1042,220 @@ export class ScraperService {
   }
 
   /**
+   * Executa um bloco de scraping propagando um observador assíncrono de telemetria em tempo real
+   * (autenticação, navegação por página e resumo da varredura) sem alterar assinaturas públicas.
+   */
+  public static async runWithTelemetryObserver<T>(
+    observer: ScrapeTelemetryObserver,
+    fn: () => Promise<T>
+  ): Promise<T> {
+    return await scrapeTelemetryStorage.run(observer, fn);
+  }
+
+  private static async emitTelemetryEvent(event: ScrapeTelemetryEvent): Promise<void> {
+    const observer = scrapeTelemetryStorage.getStore();
+    if (!observer) return;
+    try {
+      await observer(event);
+    } catch {
+      // Telemetria nunca interrompe a extração
+    }
+  }
+
+  /**
+   * Normaliza URL removendo fragmentos (#hash) e barras finais redundantes para controle de páginas já visitadas.
+   */
+  public static normalizeCrawlUrl(rawUrl: string): string {
+    try {
+      const parsed = new URL(rawUrl);
+      parsed.hash = '';
+      if (parsed.pathname.length > 1 && parsed.pathname.endsWith('/')) {
+        parsed.pathname = parsed.pathname.replace(/\/+$/, '');
+      }
+      return parsed.toString();
+    } catch {
+      return rawUrl.trim();
+    }
+  }
+
+  /**
+   * Descobre rotas internas da mesma origem (same-origin) para varredura pós-login,
+   * filtrando rotas destrutivas/encerramento de sessão (/logout, /sair, /delete), telas de login e assets binários.
+   */
+  public static discoverSameOriginInternalLinks(
+    baseUrl: string,
+    htmlOrHrefs: string | Array<{ href: string; text?: string }>
+  ): string[] {
+    let baseOrigin: string;
+    try {
+      baseOrigin = new URL(baseUrl).origin;
+    } catch {
+      return [];
+    }
+
+    const rawCandidates: Array<{ href: string; text?: string }> = [];
+    if (typeof htmlOrHrefs === 'string') {
+      const $ = cheerio.load(htmlOrHrefs);
+      $('a[href], [data-href], [data-url]').each((_, el) => {
+        const href =
+          $(el).attr('href') || $(el).attr('data-href') || $(el).attr('data-url') || '';
+        const text = $(el).text().trim();
+        if (href) rawCandidates.push({ href, text });
+      });
+    } else if (Array.isArray(htmlOrHrefs)) {
+      rawCandidates.push(...htmlOrHrefs);
+    }
+
+    const blockedPathPattern =
+      /(?:^|\/)(logout|logoff|signout|sign-out|sair|desconectar|encerrar|login|signin|sign-in|entrar|forgot-password|reset-password)(?:$|\/|\?)/i;
+    const blockedQueryPattern = /(?:\?|&)(action|do|cmd)=(logout|logoff|sair|delete|remove|excluir)/i;
+    const blockedTextPattern = /^\s*(sair|logout|log\s*off|sign\s*out|desconectar|encerrar\s+sess[aã]o|excluir|deletar)\s*$/i;
+    const assetExtPattern =
+      /\.(?:png|jpe?g|gif|webp|svg|ico|css|js|mjs|map|woff2?|ttf|eot|otf|pdf|zip|rar|7z|tar|gz|mp4|mp3|wav|avi|mov|xml|json)(?:$|\?)/i;
+
+    const discovered: string[] = [];
+    const seen = new Set<string>();
+
+    for (const item of rawCandidates) {
+      const rawHref = String(item.href || '').trim();
+      if (
+        !rawHref ||
+        rawHref.startsWith('#') ||
+        /^(?:javascript|mailto|tel|data|blob|whatsapp):/i.test(rawHref)
+      ) {
+        continue;
+      }
+      if (item.text && blockedTextPattern.test(item.text)) {
+        continue;
+      }
+
+      let resolved: URL;
+      try {
+        resolved = new URL(rawHref, baseUrl);
+      } catch {
+        continue;
+      }
+
+      if (!['http:', 'https:'].includes(resolved.protocol)) continue;
+      if (resolved.origin !== baseOrigin) continue;
+      if (assetExtPattern.test(resolved.pathname)) continue;
+      if (/^\/api(?:\/|$)/i.test(resolved.pathname)) continue;
+      if (blockedPathPattern.test(resolved.pathname)) continue;
+      if (blockedQueryPattern.test(resolved.search)) continue;
+
+      const normalized = this.normalizeCrawlUrl(resolved.toString());
+      if (!seen.has(normalized)) {
+        seen.add(normalized);
+        discovered.push(normalized);
+      }
+    }
+
+    return discovered;
+  }
+
+  /**
+   * Consolida os resultados de múltiplas páginas navegadas na mesma sessão autenticada em um único ScrapeResult,
+   * preservando rastreabilidade por URL/título para ancoragem fática (AIGuardrails) e unificando entidades/tags.
+   */
+  public static consolidateMultiPageResults(
+    targetUrl: string,
+    pages: Array<{ result: ScrapeResult; info: NavigatedPageInfo }>,
+    mode: ExtractionMode,
+    authMeta?: {
+      authSuccess?: boolean;
+      loginDetected?: boolean;
+      authenticatedUrl?: string;
+    }
+  ): ScrapeResult {
+    if (pages.length === 0) {
+      return this.processHtml(targetUrl, '', mode, undefined, authMeta);
+    }
+
+    const navigatedPages = pages.map((p) => p.info);
+    if (pages.length === 1) {
+      const single = pages[0].result;
+      return {
+        ...single,
+        url: targetUrl,
+        authSuccess: authMeta?.authSuccess ?? single.authSuccess,
+        loginDetected: authMeta?.loginDetected ?? single.loginDetected,
+        authenticatedUrl: authMeta?.authenticatedUrl || pages[0].info.url,
+        navigatedPages,
+      };
+    }
+
+    const primaryTitle = pages[0].result.title || 'Portal Auditado';
+    const sections = pages.map(({ result, info }, idx) => {
+      return [
+        `## [Página Auditada ${idx + 1}/${pages.length}] ${info.title}`,
+        `URL Navegada: ${info.url}`,
+        '',
+        result.cleanMarkdown.trim(),
+      ].join('\n');
+    });
+
+    const combinedMarkdown = TextEncodingSanitizer.sanitizeAndRepairText(
+      [
+        `# ${primaryTitle} — Varredura Multi-Página (${pages.length} páginas auditadas)`,
+        '',
+        sections.join('\n\n---\n\n'),
+      ].join('\n')
+    );
+
+    const totalRawHtmlLength = pages.reduce((acc, p) => acc + p.result.rawHtmlLength, 0);
+    const tokensEstimatedRaw = Math.ceil(totalRawHtmlLength / 4);
+    const tokensEstimatedClean = Math.ceil(combinedMarkdown.length / 4);
+    const tokensSaved = Math.max(0, tokensEstimatedRaw - tokensEstimatedClean);
+    const tokensSavedPercentage =
+      tokensEstimatedRaw > 0 ? Math.round((tokensSaved / tokensEstimatedRaw) * 100) : 0;
+
+    const mergedTags = Array.from(
+      new Set(pages.flatMap((p) => p.result.detectedTags))
+    );
+    const mergedCrms = Array.from(
+      new Set(pages.flatMap((p) => p.result.extractedEntities.crms))
+    );
+    const mergedRqes = Array.from(
+      new Set(pages.flatMap((p) => p.result.extractedEntities.rqes))
+    );
+    const mergedStates = Array.from(
+      new Set(pages.flatMap((p) => p.result.extractedEntities.states))
+    );
+
+    return {
+      url: targetUrl,
+      mode,
+      title: primaryTitle,
+      rawHtmlLength: totalRawHtmlLength,
+      cleanMarkdown: combinedMarkdown,
+      tokensEstimatedRaw,
+      tokensEstimatedClean,
+      tokensSavedPercentage,
+      detectedTags: mergedTags,
+      extractedEntities: {
+        extractionCompleted: true,
+        crms: mergedCrms,
+        rqes: mergedRqes,
+        states: mergedStates,
+        hasBeforeAfterMention: pages.some((p) => p.result.extractedEntities.hasBeforeAfterMention),
+        hasPromotionalPricing: pages.some((p) => p.result.extractedEntities.hasPromotionalPricing),
+        hasGuaranteedResultMention: pages.some(
+          (p) => p.result.extractedEntities.hasGuaranteedResultMention
+        ),
+      },
+      authSuccess: authMeta?.authSuccess,
+      loginDetected: authMeta?.loginDetected,
+      authenticatedUrl: authMeta?.authenticatedUrl || pages[0].info.url,
+      navigatedPages,
+    };
+  }
+
+  /**
    * Extração com Cheerio (Ultra-rápido, páginas estáticas ou PDFs dinâmicos) com suporte a autenticação autorizada
+   * e varredura multipágina das rotas internas quando autenticado.
    */
   private static async scrapeWithCheerio(url: string, auth?: { username?: string; password?: string }): Promise<ScrapeResult> {
+    const stepStart = Date.now();
     const headers: Record<string, string> = {
       'User-Agent': DEFAULT_BROWSER_HEADERS['User-Agent'],
       Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,application/pdf,*/*;q=0.8',
@@ -1004,13 +1283,186 @@ export class ScraperService {
     const authSuccess = !!(auth?.username && auth?.password && response.status >= 200 && response.status < 400);
     if (authSuccess) {
       console.log(`✅ [Cheerio] [AUTH_SUCCESS] HTTP Basic Auth autorizada concluída com sucesso para: ${url} (Status: ${response.status})`);
+      await this.emitTelemetryEvent({
+        type: 'AUTH_SUCCESS',
+        loginUrl: url,
+        authenticatedUrl: url,
+        username: auth?.username,
+        loginDetected: false,
+        engine: 'CHEERIO',
+        timestamp: new Date().toISOString(),
+      });
     }
 
-    return this.processHtml(url, rawHtml, 'CHEERIO', undefined, { authSuccess });
+    const firstResult = this.processHtml(url, rawHtml, 'CHEERIO', undefined, { authSuccess });
+
+    if (!authSuccess) {
+      const singleNavInfo: NavigatedPageInfo = {
+        step: 1,
+        url,
+        title: firstResult.title,
+        statusCode: response.status || 200,
+        charsExtracted: firstResult.cleanMarkdown.length,
+        linksDiscovered: 0,
+        durationMs: Date.now() - stepStart,
+      };
+      await this.emitTelemetryEvent({
+        type: 'PAGE_NAVIGATION',
+        step: 1,
+        totalQueued: 1,
+        url,
+        title: firstResult.title,
+        statusCode: singleNavInfo.statusCode,
+        charsExtracted: singleNavInfo.charsExtracted,
+        linksDiscovered: 0,
+        durationMs: singleNavInfo.durationMs,
+        authenticated: false,
+        engine: 'CHEERIO',
+        timestamp: new Date().toISOString(),
+      });
+      return {
+        ...firstResult,
+        navigatedPages: [singleNavInfo],
+      };
+    }
+
+    // Varredura multipágina pós-autenticação HTTP Basic em rotas internas da mesma origem
+    const visited = new Set<string>([this.normalizeCrawlUrl(url)]);
+    const initialLinks = this.discoverSameOriginInternalLinks(url, rawHtml).filter(
+      (link) => !visited.has(link)
+    );
+    const queue = initialLinks.slice(0, MAX_AUTHENTICATED_CRAWL_PAGES - 1);
+    queue.forEach((link) => visited.add(link));
+
+    const firstInfo: NavigatedPageInfo = {
+      step: 1,
+      url,
+      title: firstResult.title,
+      statusCode: response.status || 200,
+      charsExtracted: firstResult.cleanMarkdown.length,
+      linksDiscovered: queue.length,
+      durationMs: Date.now() - stepStart,
+    };
+
+    const collectedPages: Array<{ result: ScrapeResult; info: NavigatedPageInfo }> = [
+      { result: firstResult, info: firstInfo },
+    ];
+
+    await this.emitTelemetryEvent({
+      type: 'PAGE_NAVIGATION',
+      step: 1,
+      totalQueued: 1 + queue.length,
+      url,
+      title: firstResult.title,
+      statusCode: firstInfo.statusCode,
+      charsExtracted: firstInfo.charsExtracted,
+      linksDiscovered: firstInfo.linksDiscovered,
+      durationMs: firstInfo.durationMs,
+      authenticated: true,
+      engine: 'CHEERIO',
+      timestamp: new Date().toISOString(),
+    });
+
+    while (queue.length > 0 && collectedPages.length < MAX_AUTHENTICATED_CRAWL_PAGES) {
+      const nextUrl = queue.shift()!;
+      const navStart = Date.now();
+      const safeCheck = await validateSafeUrlAsync(nextUrl);
+      if (!safeCheck.safe) {
+        await this.emitTelemetryEvent({
+          type: 'NAVIGATION_WARN',
+          url: nextUrl,
+          reason: `Bloqueio anti-SSRF: ${safeCheck.reason}`,
+          timestamp: new Date().toISOString(),
+        });
+        continue;
+      }
+
+      try {
+        const subResp = await safeHttpGet(nextUrl, {
+          responseType: 'arraybuffer',
+          timeout: 18000,
+          headers,
+        });
+        const subCt = String(subResp.headers['content-type'] || '').toLowerCase();
+        if (subCt.includes('application/pdf')) continue;
+        const subHtml = TextEncodingSanitizer.decodeBufferWithAutoEncoding(
+          Buffer.from(subResp.data),
+          subCt
+        );
+        const subResult = this.processHtml(nextUrl, subHtml, 'CHEERIO', undefined, { authSuccess: true });
+        if (!subResult.cleanMarkdown.trim()) continue;
+
+        const subLinks = this.discoverSameOriginInternalLinks(nextUrl, subHtml);
+        let addedLinks = 0;
+        for (const candidate of subLinks) {
+          if (
+            !visited.has(candidate) &&
+            collectedPages.length + queue.length < MAX_AUTHENTICATED_CRAWL_PAGES
+          ) {
+            visited.add(candidate);
+            queue.push(candidate);
+            addedLinks++;
+          }
+        }
+
+        const stepNum = collectedPages.length + 1;
+        const subInfo: NavigatedPageInfo = {
+          step: stepNum,
+          url: nextUrl,
+          title: subResult.title,
+          statusCode: subResp.status || 200,
+          charsExtracted: subResult.cleanMarkdown.length,
+          linksDiscovered: addedLinks,
+          durationMs: Date.now() - navStart,
+        };
+        collectedPages.push({ result: subResult, info: subInfo });
+
+        await this.emitTelemetryEvent({
+          type: 'PAGE_NAVIGATION',
+          step: stepNum,
+          totalQueued: collectedPages.length + queue.length,
+          url: nextUrl,
+          title: subResult.title,
+          statusCode: subInfo.statusCode,
+          charsExtracted: subInfo.charsExtracted,
+          linksDiscovered: addedLinks,
+          durationMs: subInfo.durationMs,
+          authenticated: true,
+          engine: 'CHEERIO',
+          timestamp: new Date().toISOString(),
+        });
+      } catch (navErr: any) {
+        await this.emitTelemetryEvent({
+          type: 'NAVIGATION_WARN',
+          url: nextUrl,
+          reason: navErr.message || 'Falha ao navegar na subpágina',
+          timestamp: new Date().toISOString(),
+        });
+      }
+    }
+
+    const consolidated = this.consolidateMultiPageResults(url, collectedPages, 'CHEERIO', {
+      authSuccess: true,
+      authenticatedUrl: url,
+    });
+
+    await this.emitTelemetryEvent({
+      type: 'CRAWL_SUMMARY',
+      targetUrl: url,
+      authenticated: true,
+      totalPagesVisited: collectedPages.length,
+      navigatedPages: consolidated.navigatedPages || [],
+      totalChars: consolidated.cleanMarkdown.length,
+      engine: 'CHEERIO',
+      timestamp: new Date().toISOString(),
+    });
+
+    return consolidated;
   }
 
   /**
-   * Extração com Puppeteer Headless (Páginas SPA, React/Vue/Angular) com blindagem anti-SSRF e autenticação autorizada
+   * Extração com Puppeteer Headless (Páginas SPA, React/Vue/Angular) com blindagem anti-SSRF,
+   * autenticação em formulário/Basic Auth e varredura multipágina automática das rotas internas pós-login.
    */
   private static async scrapeWithPuppeteer(url: string, auth?: { username?: string; password?: string }): Promise<ScrapeResult> {
     // 1. Verificação SSRF assíncrona pré-navegação com proteção DNS Rebinding
@@ -1070,62 +1522,524 @@ export class ScraperService {
         });
       });
 
-      await page.goto(url, { waitUntil: 'networkidle2', timeout: 25000 });
+      const initialStepStart = Date.now();
+      const initialGotoResp = await page.goto(url, { waitUntil: 'networkidle2', timeout: 25000 });
+      let currentStatusCode = initialGotoResp?.status?.() || 200;
 
       // Se houver credenciais e formulário web de login for detectado, realiza login e aguarda
       let authSuccess = false;
       let loginDetected = false;
+      let authErrorReason: string | undefined;
+      let authenticatedEntryUrl = page.url();
+
       if (auth?.username && auth?.password) {
         try {
           const passwordInput = await page.$('input[type="password"]');
           if (passwordInput) {
             loginDetected = true;
+            const initialUrl = page.url();
             console.log(`🔐 [Puppeteer] Formulário de login detectado para ${url}. Submetendo credenciais autorizadas...`);
-            const userInput = await page.$(
-              'input[type="text"], input[type="email"], input[name*="user" i], input[name*="login" i], input[name*="email" i], input[id*="user" i], input[id*="login" i]'
-            );
-            if (userInput) {
-              await userInput.type(auth.username, { delay: 25 });
-            }
-            await passwordInput.type(auth.password, { delay: 25 });
 
-            const submitBtn = await page.$(
-              'button[type="submit"], input[type="submit"], button:has-text("Entrar"), button:has-text("Login"), form button'
-            );
+            // Monitora respostas de APIs de autenticação AJAX (ex.: POST /api/entrar com { ok, redirect, message })
+            let apiAuthJson: { status: number; ok?: boolean; redirect?: string; message?: string } | null = null;
+            const onAuthResponse = async (res: any) => {
+              try {
+                const reqMethod = res.request?.()?.method?.() || 'GET';
+                const resUrl = String(res.url?.() || '');
+                if (
+                  reqMethod === 'POST' ||
+                  /\/(api\/)?(entrar|login|signin|auth|session)/i.test(resUrl)
+                ) {
+                  const ct = String(res.headers?.()?.['content-type'] || '').toLowerCase();
+                  if (ct.includes('application/json')) {
+                    const data = await res.json().catch(() => null);
+                    if (data && typeof data === 'object') {
+                      apiAuthJson = {
+                        status: res.status?.() || 200,
+                        ok: data.ok,
+                        redirect: typeof data.redirect === 'string' ? data.redirect : undefined,
+                        message: typeof data.message === 'string' ? data.message : undefined,
+                      };
+                    }
+                  } else if ((res.status?.() || 200) >= 400) {
+                    apiAuthJson = {
+                      status: res.status?.() || 401,
+                      ok: false,
+                      message: `HTTP ${res.status?.()}`,
+                    };
+                  }
+                }
+              } catch {
+                // Ignora parse de respostas paralelas
+              }
+            };
+            page.on('response', onAuthResponse);
+
+            // Localiza campo de usuário dentro do mesmo <form> primeiro (cobrindo <input name="username"> sem atributo type)
+            const userInput = await page.evaluateHandle((pwdEl: any) => {
+              const g = globalThis as any;
+              const doc = g.document;
+              const win = g.window;
+              const scope = pwdEl.closest('form') || doc;
+              const candidates = Array.from(scope.querySelectorAll('input')) as any[];
+              return (
+                candidates.find((el) => {
+                  if (el === pwdEl) return false;
+                  const type = String(el.getAttribute('type') || 'text').toLowerCase();
+                  if (['hidden', 'password', 'submit', 'button', 'checkbox', 'radio', 'file', 'reset'].includes(type)) {
+                    return false;
+                  }
+                  const style = win.getComputedStyle(el);
+                  return style.display !== 'none' && style.visibility !== 'hidden';
+                }) || null
+              );
+            }, passwordInput);
+
+            const userElement = userInput.asElement ? userInput.asElement() : null;
+            const fallbackUserEl =
+              userElement ||
+              (await page.$(
+                'input:not([type]), input[type="text"], input[type="email"], input[name*="user" i], input[name*="login" i], input[name*="email" i], input[name*="cpf" i], input[id*="user" i], input[id*="login" i]'
+              ));
+
+            if (fallbackUserEl) {
+              await fallbackUserEl.click({ clickCount: 3 }).catch(() => {});
+              await fallbackUserEl.press('Backspace').catch(() => {});
+              await fallbackUserEl.type(auth.username, { delay: 20 });
+              await page.evaluate((el: any) => {
+                const Ev = (globalThis as any).Event;
+                el.dispatchEvent(new Ev('input', { bubbles: true }));
+                el.dispatchEvent(new Ev('change', { bubbles: true }));
+              }, fallbackUserEl).catch(() => {});
+            }
+
+            await passwordInput.click({ clickCount: 3 }).catch(() => {});
+            await passwordInput.press('Backspace').catch(() => {});
+            await passwordInput.type(auth.password, { delay: 20 });
+            await page.evaluate((el: any) => {
+              const Ev = (globalThis as any).Event;
+              el.dispatchEvent(new Ev('input', { bubbles: true }));
+              el.dispatchEvent(new Ev('change', { bubbles: true }));
+            }, passwordInput).catch(() => {});
+
+            // Busca botão de submissão usando seletores CSS válidos + inspeção de texto (sem pseudo-seletor Playwright inválido)
+            const submitHandle = await page.evaluateHandle((pwdEl: any) => {
+              const doc = (globalThis as any).document;
+              const form = pwdEl.closest('form');
+              if (form) {
+                const direct = form.querySelector('button[type="submit"], input[type="submit"], button:not([type="button"])');
+                if (direct) return direct;
+              }
+              const buttons = Array.from(
+                doc.querySelectorAll('button, input[type="submit"], a[role="button"]')
+              ) as any[];
+              return (
+                buttons.find((btn) => {
+                  const text = String(btn.innerText || btn.value || btn.textContent || '').trim();
+                  return /entrar|login|acessar|sign\s*in|autenticar|continuar/i.test(text);
+                }) || null
+              );
+            }, passwordInput);
+            const submitBtn = submitHandle.asElement ? submitHandle.asElement() : null;
+
+            const waitAfterSubmit = Promise.race([
+              page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 15000 }).catch(() => null),
+              page
+                .waitForFunction(
+                  (prevUrl: string) => {
+                    const g = globalThis as any;
+                    const errAlert = g.document.querySelector(
+                      '.alert-danger, [role="alert"].alert-danger, .login-error, .error-message'
+                    );
+                    return (
+                      g.window.location.href !== prevUrl ||
+                      !g.document.querySelector('input[type="password"]') ||
+                      Boolean(errAlert && String(errAlert.textContent || '').trim().length > 0)
+                    );
+                  },
+                  { timeout: 15000 },
+                  initialUrl
+                )
+                .catch(() => null),
+            ]);
+
             if (submitBtn) {
-              await Promise.all([
-                page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 15000 }).catch(() => {}),
-                submitBtn.click(),
-              ]);
+              await Promise.all([waitAfterSubmit, submitBtn.click()]);
             } else {
-              await Promise.all([
-                page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 15000 }).catch(() => {}),
-                passwordInput.press('Enter'),
-              ]);
+              await Promise.all([waitAfterSubmit, passwordInput.press('Enter')]);
             }
 
-            // Verifica se a tela de login foi transposta com sucesso (campo de senha não deve mais existir na página atual)
-            const remainingPasswordInput = await page.$('input[type="password"]');
-            if (!remainingPasswordInput) {
-              authSuccess = true;
-              console.log(`✅ [Puppeteer] [AUTH_SUCCESS] Login efetuado com sucesso na página autorizada: ${url} (Usuário: ${auth.username})`);
+            // Aguarda chamadas AJAX/SPA pós-login e eventual window.location.assign(data.redirect) estabilizarem
+            if (typeof page.waitForNetworkIdle === 'function') {
+              await page.waitForNetworkIdle({ idleTime: 700, timeout: 10000 }).catch(() => {});
             } else {
-              console.warn(`⚠️ [Puppeteer] Campo de senha ainda presente após submissão de credenciais para: ${url}`);
+              await new Promise((resolve) => setTimeout(resolve, 1200));
+            }
+            page.off?.('response', onAuthResponse);
+
+            const capturedAuth = apiAuthJson as {
+              status: number;
+              ok?: boolean;
+              redirect?: string;
+              message?: string;
+            } | null;
+
+            // Se a API de autenticação respondeu { ok: true, redirect: '/...' } mas o navegador ainda não navegou, segue o redirect explicitamente
+            if (
+              capturedAuth &&
+              capturedAuth.ok === true &&
+              capturedAuth.redirect &&
+              page.url() === initialUrl
+            ) {
+              try {
+                const targetRedirect = new URL(capturedAuth.redirect, url).toString();
+                const redirectSafe = await validateSafeUrlAsync(targetRedirect);
+                if (redirectSafe.safe) {
+                  const redirResp = await page
+                    .goto(targetRedirect, { waitUntil: 'networkidle2', timeout: 20000 })
+                    .catch(() => null);
+                  currentStatusCode = redirResp?.status?.() || 200;
+                }
+              } catch {
+                // Segue com a URL atual
+              }
+            }
+
+            const postLoginUrl = page.url();
+            const remainingPasswordInput = await page.$('input[type="password"]');
+            const domAlertError = await page
+              .evaluate(() => {
+                const doc = (globalThis as any).document;
+                const alertEl = doc?.querySelector(
+                  '#alertas .alert-danger, .alert-danger, [role="alert"].alert-danger, .error-message'
+                );
+                return alertEl ? String(alertEl.textContent || '').trim().replace(/\s+/g, ' ') : '';
+              })
+              .catch(() => '');
+
+            const explicitApiRejected = Boolean(
+              capturedAuth && (capturedAuth.status >= 400 || capturedAuth.ok === false)
+            );
+
+            if (!explicitApiRejected && (!remainingPasswordInput || postLoginUrl !== initialUrl)) {
+              authSuccess = true;
+              authenticatedEntryUrl = postLoginUrl;
+              console.log(
+                `✅ [Puppeteer] [AUTH_SUCCESS] Login efetuado com sucesso na página autorizada: ${postLoginUrl} (Usuário: ${auth.username})`
+              );
+              await this.emitTelemetryEvent({
+                type: 'AUTH_SUCCESS',
+                loginUrl: initialUrl,
+                authenticatedUrl: postLoginUrl,
+                username: auth.username,
+                loginDetected: true,
+                engine: 'PUPPETEER',
+                timestamp: new Date().toISOString(),
+              });
+            } else {
+              const failureReason =
+                capturedAuth?.message ||
+                domAlertError ||
+                'Credenciais recusadas ou formulário de login permaneceu ativo';
+              authErrorReason = failureReason;
+              console.warn(
+                `⚠️ [Puppeteer] Login recusado/incompleto em ${url}: ${failureReason}`
+              );
+              await this.emitTelemetryEvent({
+                type: 'AUTH_FAILED',
+                loginUrl: initialUrl,
+                username: auth.username,
+                reason: failureReason,
+                engine: 'PUPPETEER',
+                timestamp: new Date().toISOString(),
+              });
             }
           } else {
             // Autenticação HTTP Basic ou página autorizada sem formulário de senha inicial
             authSuccess = true;
+            authenticatedEntryUrl = page.url();
+            await this.emitTelemetryEvent({
+              type: 'AUTH_SUCCESS',
+              loginUrl: url,
+              authenticatedUrl: authenticatedEntryUrl,
+              username: auth.username,
+              loginDetected: false,
+              engine: 'PUPPETEER',
+              timestamp: new Date().toISOString(),
+            });
           }
         } catch (formAuthErr: any) {
           console.warn(`[Puppeteer] Tentativa de submissão de formulário de login: ${formAuthErr.message}`);
+          await this.emitTelemetryEvent({
+            type: 'AUTH_FAILED',
+            loginUrl: url,
+            username: auth.username,
+            reason: formAuthErr.message || 'Exceção durante submissão do formulário',
+            engine: 'PUPPETEER',
+            timestamp: new Date().toISOString(),
+          });
         }
       }
 
-      const rawHtml = await page.content();
+      // Helper para extrair links renderizados no DOM atual (menus SPA, sidebars, navbars, âncoras)
+      const extractDomLinks = async (): Promise<Array<{ href: string; text?: string }>> => {
+        return await page
+          .evaluate(() => {
+            const doc = (globalThis as any).document;
+            if (!doc) return [];
+            const elements = Array.from(
+              doc.querySelectorAll('a[href], [data-href], [data-url], [role="menuitem"][href]')
+            ) as any[];
+            return elements.map((el) => ({
+              href: String(
+                el.getAttribute('href') ||
+                  el.getAttribute('data-href') ||
+                  el.getAttribute('data-url') ||
+                  el.href ||
+                  ''
+              ).trim(),
+              text: String(el.innerText || el.textContent || '').trim(),
+            }));
+          })
+          .catch(() => []);
+      };
+
+      const landingUrl = page.url();
+      const landingHtml = await page.content();
+      const landingResult = this.processHtml(landingUrl, landingHtml, 'PUPPETEER', undefined, {
+        authSuccess,
+        loginDetected,
+      });
+
+      // Se não houve sessão autenticada ativa, retorna a extração simples registrando a navegação da página inicial
+      if (!authSuccess) {
+        const singleInfo: NavigatedPageInfo = {
+          step: 1,
+          url: landingUrl,
+          title: landingResult.title,
+          statusCode: currentStatusCode,
+          charsExtracted: landingResult.cleanMarkdown.length,
+          linksDiscovered: 0,
+          durationMs: Date.now() - initialStepStart,
+        };
+        await this.emitTelemetryEvent({
+          type: 'PAGE_NAVIGATION',
+          step: 1,
+          totalQueued: 1,
+          url: landingUrl,
+          title: landingResult.title,
+          statusCode: singleInfo.statusCode,
+          charsExtracted: singleInfo.charsExtracted,
+          linksDiscovered: 0,
+          durationMs: singleInfo.durationMs,
+          authenticated: false,
+          engine: 'PUPPETEER',
+          timestamp: new Date().toISOString(),
+        });
+
+        await browser.close();
+        await safeProxy.close();
+        return {
+          ...landingResult,
+          url,
+          authErrorReason,
+          navigatedPages: [singleInfo],
+        };
+      }
+
+      // 2. Varredura multipágina pós-login: navega pelas páginas internas da URL alvo mantendo os cookies/tokens da sessão!
+      const visited = new Set<string>([
+        this.normalizeCrawlUrl(url),
+        this.normalizeCrawlUrl(landingUrl),
+      ]);
+
+      const domLinksOnLanding = await extractDomLinks();
+      const discoveredFromLanding = this.discoverSameOriginInternalLinks(
+        landingUrl,
+        domLinksOnLanding
+      );
+
+      // Prioriza rotas internas autenticadas antes da landing pública raiz ('/')
+      try {
+        const originRoot = this.normalizeCrawlUrl(new URL('/', landingUrl).toString());
+        const rootIdx = discoveredFromLanding.indexOf(originRoot);
+        if (rootIdx > -1 && discoveredFromLanding.length > 1) {
+          discoveredFromLanding.splice(rootIdx, 1);
+          discoveredFromLanding.push(originRoot);
+        }
+      } catch {
+        // Ignora URL inválida
+      }
+
+      const queue: string[] = [];
+      for (const link of discoveredFromLanding) {
+        if (!visited.has(link) && 1 + queue.length < MAX_AUTHENTICATED_CRAWL_PAGES) {
+          visited.add(link);
+          queue.push(link);
+        }
+      }
+
+      const landingInfo: NavigatedPageInfo = {
+        step: 1,
+        url: landingUrl,
+        title: landingResult.title,
+        statusCode: currentStatusCode,
+        charsExtracted: landingResult.cleanMarkdown.length,
+        linksDiscovered: queue.length,
+        durationMs: Date.now() - initialStepStart,
+      };
+
+      const collectedPages: Array<{ result: ScrapeResult; info: NavigatedPageInfo }> = [
+        { result: landingResult, info: landingInfo },
+      ];
+
+      await this.emitTelemetryEvent({
+        type: 'PAGE_NAVIGATION',
+        step: 1,
+        totalQueued: 1 + queue.length,
+        url: landingUrl,
+        title: landingResult.title,
+        statusCode: landingInfo.statusCode,
+        charsExtracted: landingInfo.charsExtracted,
+        linksDiscovered: landingInfo.linksDiscovered,
+        durationMs: landingInfo.durationMs,
+        authenticated: true,
+        engine: 'PUPPETEER',
+        timestamp: new Date().toISOString(),
+      });
+
+      while (queue.length > 0 && collectedPages.length < MAX_AUTHENTICATED_CRAWL_PAGES) {
+        const nextUrl = queue.shift()!;
+        const stepStart = Date.now();
+
+        const safeCheck = await validateSafeUrlAsync(nextUrl);
+        if (!safeCheck.safe) {
+          await this.emitTelemetryEvent({
+            type: 'NAVIGATION_WARN',
+            url: nextUrl,
+            reason: `Bloqueio anti-SSRF na subpágina: ${safeCheck.reason}`,
+            timestamp: new Date().toISOString(),
+          });
+          continue;
+        }
+
+        try {
+          console.log(
+            `🧭 [Puppeteer] [NAVIGATION] Varrendo página autenticada [${collectedPages.length + 1}/${collectedPages.length + 1 + queue.length}]: ${nextUrl}`
+          );
+          const subResp = await page.goto(nextUrl, {
+            waitUntil: 'networkidle2',
+            timeout: 20000,
+          });
+          if (typeof page.waitForNetworkIdle === 'function') {
+            await page.waitForNetworkIdle({ idleTime: 400, timeout: 4000 }).catch(() => {});
+          }
+
+          const finalSubUrl = page.url();
+          const normalizedFinalSubUrl = this.normalizeCrawlUrl(finalSubUrl);
+          visited.add(normalizedFinalSubUrl);
+
+          const statusCode = subResp?.status?.() || 200;
+          if (statusCode >= 400) {
+            await this.emitTelemetryEvent({
+              type: 'NAVIGATION_WARN',
+              url: nextUrl,
+              reason: `Resposta HTTP ${statusCode} ao navegar na rota interna`,
+              timestamp: new Date().toISOString(),
+            });
+            continue;
+          }
+
+          // Verifica se a rota expirou a sessão ou redirecionou de volta para tela de login
+          const pwdInputAgain = loginDetected ? await page.$('input[type="password"]') : null;
+          if (pwdInputAgain && /(?:^|\/)(login|signin|sign-in|entrar)(?:$|\/|\?)/i.test(new URL(finalSubUrl).pathname)) {
+            await this.emitTelemetryEvent({
+              type: 'NAVIGATION_WARN',
+              url: nextUrl,
+              reason: `Rota redirecionou para formulário de login (${finalSubUrl}) — ignorada`,
+              timestamp: new Date().toISOString(),
+            });
+            continue;
+          }
+
+          const subHtml = await page.content();
+          const subResult = this.processHtml(finalSubUrl, subHtml, 'PUPPETEER', undefined, {
+            authSuccess: true,
+            loginDetected,
+          });
+
+          const subDomLinks = await extractDomLinks();
+          const subDiscovered = this.discoverSameOriginInternalLinks(finalSubUrl, subDomLinks);
+          let newlyAdded = 0;
+          for (const candidate of subDiscovered) {
+            if (
+              !visited.has(candidate) &&
+              collectedPages.length + 1 + queue.length < MAX_AUTHENTICATED_CRAWL_PAGES
+            ) {
+              visited.add(candidate);
+              queue.push(candidate);
+              newlyAdded++;
+            }
+          }
+
+          const stepNum = collectedPages.length + 1;
+          const subInfo: NavigatedPageInfo = {
+            step: stepNum,
+            url: finalSubUrl,
+            title: subResult.title,
+            statusCode,
+            charsExtracted: subResult.cleanMarkdown.length,
+            linksDiscovered: newlyAdded,
+            durationMs: Date.now() - stepStart,
+          };
+          collectedPages.push({ result: subResult, info: subInfo });
+
+          await this.emitTelemetryEvent({
+            type: 'PAGE_NAVIGATION',
+            step: stepNum,
+            totalQueued: collectedPages.length + queue.length,
+            url: finalSubUrl,
+            title: subResult.title,
+            statusCode,
+            charsExtracted: subInfo.charsExtracted,
+            linksDiscovered: newlyAdded,
+            durationMs: subInfo.durationMs,
+            authenticated: true,
+            engine: 'PUPPETEER',
+            timestamp: new Date().toISOString(),
+          });
+        } catch (subErr: any) {
+          console.warn(`⚠️ [Puppeteer] Falha ao varrer subpágina ${nextUrl}: ${subErr.message}`);
+          await this.emitTelemetryEvent({
+            type: 'NAVIGATION_WARN',
+            url: nextUrl,
+            reason: subErr.message || 'Erro de navegação na subpágina',
+            timestamp: new Date().toISOString(),
+          });
+        }
+      }
+
       await browser.close();
       await safeProxy.close();
 
-      return this.processHtml(url, rawHtml, 'PUPPETEER', undefined, { authSuccess, loginDetected });
+      const consolidated = this.consolidateMultiPageResults(url, collectedPages, 'PUPPETEER', {
+        authSuccess,
+        loginDetected,
+        authenticatedUrl: authenticatedEntryUrl,
+      });
+
+      await this.emitTelemetryEvent({
+        type: 'CRAWL_SUMMARY',
+        targetUrl: url,
+        authenticated: authSuccess,
+        totalPagesVisited: collectedPages.length,
+        navigatedPages: consolidated.navigatedPages || [],
+        totalChars: consolidated.cleanMarkdown.length,
+        engine: 'PUPPETEER',
+        timestamp: new Date().toISOString(),
+      });
+
+      return consolidated;
     } catch (err: any) {
       if (browser) await browser.close();
       if (safeProxy) await safeProxy.close();
@@ -1249,6 +2163,30 @@ export class ScraperService {
           parts.push(`${text}\n`);
         }
       });
+
+      // Tabelas e painéis internos (comuns em sistemas médicos autenticados pós-login)
+      $('table tr').each((_, tr) => {
+        const cells: string[] = [];
+        $(tr)
+          .find('th, td')
+          .each((__, cell) => {
+            const cellText = $(cell).text().trim().replace(/\s+/g, ' ');
+            if (cellText) cells.push(cellText);
+          });
+        if (cells.length > 0) {
+          parts.push(`| ${cells.join(' | ')} |\n`);
+        }
+      });
+
+      // Fallback para painéis/cards baseados em div/section quando há poucos <p>/<li>
+      if (parts.length <= 3) {
+        $('main section, article, .card-body, .alert, blockquote, dd').each((_, el) => {
+          const text = $(el).text().trim().replace(/\s+/g, ' ');
+          if (text.length > 15) {
+            parts.push(`${text}\n`);
+          }
+        });
+      }
 
       // Atributos de imagens (relevante para auditoria de Antes e Depois)
       $('img').each((_, el) => {

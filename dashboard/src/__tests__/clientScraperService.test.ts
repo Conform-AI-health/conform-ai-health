@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import axios from 'axios';
 import { ClientScraperService } from '../services/clientScraperService.js';
 import { FirecrawlService } from '../services/firecrawlService.js';
 import { ScraperService } from '../services/scraperService.js';
@@ -7,6 +8,9 @@ import { prisma } from '../config/prisma.js';
 describe('ClientScraperService & Isolamento de Auditoria de Clientes', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    ClientScraperService.clientCircuitBreaker.reset();
+    vi.spyOn(axios, 'post').mockRejectedValue(new Error('Mock offline Firecrawl API'));
+    vi.spyOn(prisma.systemLog, 'create').mockResolvedValue({ id: 'mock-syslog-id' } as any);
   });
 
   describe('1. Blindagem Anti-SSRF em Ativos de Clientes (@security-engineer)', () => {

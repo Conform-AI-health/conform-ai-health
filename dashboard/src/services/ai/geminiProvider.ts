@@ -42,7 +42,7 @@ export class GeminiProvider implements IAIProvider {
 
       // Pre-Execution Guardrails: Sanitização profunda e delimitação com Nonce dinâmico (C04)
       const secureAudit = AIGuardrails.generateSecureAuditBlock(
-        scrape.cleanMarkdown.substring(0, 12000),
+        scrape.cleanMarkdown.substring(0, 36000),
         scrape.url
       );
       const groundingInstructions = AIGuardrails.buildGroundingPromptInstructions(agentContext.activeNorms);

@@ -374,8 +374,16 @@ export const AgentsPage: React.FC = () => {
       toast.error('Selecione ou adicione ao menos uma Tag regulatória.');
       return;
     }
+    if (cockpitData.hasAuth && (!cockpitData.authUsername?.trim() || !cockpitData.authPassword?.trim())) {
+      toast.warning(
+        'A opção "Possui autenticação?" está ativa: informe o Usuário e digite a Senha real de acesso antes de salvar.'
+      );
+      return;
+    }
     try {
       setSavingModule(true);
+      const rawPwd = cockpitData.authPassword?.trim() || '';
+      const isMaskedPwd = rawPwd.includes('••••') || rawPwd.includes('****') || /^[•*]+$/.test(rawPwd);
       const res = await api.put(`/agents/${cockpitData.id}`, {
         name: cleanName,
         targetUrl: cleanUrl,
@@ -386,7 +394,7 @@ export const AgentsPage: React.FC = () => {
         cronSchedule: cockpitData.cronSchedule || '0 */6 * * *',
         hasAuth: cockpitData.hasAuth,
         authUsername: cockpitData.authUsername?.trim() || null,
-        authPassword: cockpitData.authPassword?.trim() || null,
+        ...(rawPwd && !isMaskedPwd ? { authPassword: rawPwd } : {}),
       });
 
       const updatedAgent = res.data?.agent;
@@ -444,6 +452,18 @@ export const AgentsPage: React.FC = () => {
           ? cockpitData.clientId.trim()
           : null);
 
+      const rawRunPwd = cockpitData.authPassword?.trim() || '';
+      const isMaskedRunPwd =
+        rawRunPwd.includes('••••') || rawRunPwd.includes('****') || /^[•*]+$/.test(rawRunPwd);
+
+      if (!isVisitor && cockpitData.hasAuth && (!cockpitData.authUsername?.trim() || !rawRunPwd)) {
+        toast.warning(
+          'Nenhuma senha válida está salva para este módulo autenticado. Digite a senha real de acesso no campo "Senha de Acesso" antes de executar a auditoria.'
+        );
+        setRunning(false);
+        return;
+      }
+
       if (!isVisitor) {
         await api.put(`/agents/${selectedModuleId}`, {
           name: cockpitData.name?.trim() || currentMod?.name,
@@ -455,7 +475,7 @@ export const AgentsPage: React.FC = () => {
           cronSchedule: cockpitData.cronSchedule || currentMod?.cronSchedule || '0 */6 * * *',
           hasAuth: cockpitData.hasAuth,
           authUsername: cockpitData.authUsername?.trim() || null,
-          authPassword: cockpitData.authPassword?.trim() || null,
+          ...(rawRunPwd && !isMaskedRunPwd ? { authPassword: rawRunPwd } : {}),
         });
       }
 
@@ -469,8 +489,8 @@ export const AgentsPage: React.FC = () => {
               skill: cockpitData.description?.trim() || currentMod?.description,
               extractionMode: 'FIRECRAWL',
               hasAuth: cockpitData.hasAuth,
-              authUsername: cockpitData.authUsername || undefined,
-              authPassword: cockpitData.authPassword || undefined,
+              authUsername: cockpitData.authUsername?.trim() || undefined,
+              authPassword: rawRunPwd && !isMaskedRunPwd ? rawRunPwd : undefined,
             }
       );
 
@@ -1283,12 +1303,21 @@ export const AgentsPage: React.FC = () => {
                                 type="password"
                                 value={cockpitData.authPassword}
                                 onChange={(e) => setCockpitData({ ...cockpitData, authPassword: e.target.value })}
-                                placeholder="••••••••••••"
-                                className="w-full bg-[#050811] border border-slate-700/80 rounded-lg px-3 py-2 pl-8 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500"
+                                placeholder="Digite a senha real de acesso"
+                                className={`w-full bg-[#050811] border rounded-lg px-3 py-2 pl-8 text-xs text-white placeholder-slate-500 focus:outline-none ${
+                                  !cockpitData.authPassword?.trim()
+                                    ? 'border-amber-500/80 focus:border-amber-400'
+                                    : 'border-slate-700/80 focus:border-cyan-500'
+                                }`}
                               />
                               <Key className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-2.5" />
                             </div>
                           </div>
+                          {!cockpitData.authPassword?.trim() && (
+                            <div className="sm:col-span-2 rounded-lg bg-amber-950/40 border border-amber-700/60 px-3 py-2 text-[11px] text-amber-300 font-medium">
+                              ⚠️ Senha de acesso pendente: digite a senha real do usuário acima e clique em Salvar ou Executar para autenticar no sistema alvo (evitando auditar apenas a tela de login).
+                            </div>
+                          )}
                           <p className="sm:col-span-2 text-[10px] text-slate-400">
                             As credenciais são utilizadas exclusivamente para transposição de telas de login ou HTTP Basic Auth durante a extração segura via Puppeteer / Firecrawl.
                           </p>

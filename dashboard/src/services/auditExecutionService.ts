@@ -6,9 +6,11 @@ import { NormsResolver } from './normsResolver.js';
 import { AIStructuredContractAdapter } from '../shared/aiStructuredContract.js';
 import { ExtractionMode } from '@prisma/client';
 import { ScraperService, ScrapeResult } from './scraperService.js';
-import { decryptSecret } from '../shared/encryption.js';
+import { decryptSecret, isMaskedSecret } from '../shared/encryption.js';
 import { createLogger } from '../shared/logger.js';
 import { getActiveTraceIds, runWithContext, withSpan } from '../shared/tracing.js';
+import { SystemLogRepository } from '../repositories/systemLogRepository.js';
+import { publishTelemetryEvent } from '../shared/telemetryEvents.js';
 import {
   extractMarkdownHeadingTitle,
   formatResolvedClientName,
@@ -126,35 +128,55 @@ export class AuditExecutionService {
       const moduleName = mod?.name || 'Módulo Geral';
       const effectiveSkill = params.skill || mod?.description || 'compliance-specialist';
 
-      // Determina configuração de autenticação (passada explicitamente ou recuperada do módulo)
-      const authConfig = params.auth || (mod?.hasAuth ? {
-        hasAuth: true,
-        username: mod.authUsername || undefined,
-        password: mod.authPassword ? (decryptSecret(mod.authPassword) || undefined) : undefined,
-      } : undefined);
+      // Determina configuração de autenticação (passada explicitamente ou recuperada do módulo, protegendo contra máscara '••••••••')
+      const modDecryptedPwd = mod?.authPassword ? decryptSecret(mod.authPassword) || undefined : undefined;
+      const validModPwd = modDecryptedPwd && !isMaskedSecret(modDecryptedPwd) ? modDecryptedPwd : undefined;
+      const paramPwd =
+        params.auth?.password && !isMaskedSecret(params.auth.password)
+          ? params.auth.password
+          : undefined;
+      const hasAuthEnabled = Boolean(
+        params.auth?.hasAuth ||
+          params.auth?.username ||
+          params.auth?.password ||
+          mod?.hasAuth
+      );
+      const authConfig = hasAuthEnabled
+        ? {
+            hasAuth: true,
+            username: params.auth?.username || mod?.authUsername || undefined,
+            password: paramPwd || validModPwd,
+          }
+        : undefined;
 
       if (authConfig?.hasAuth) {
-        await prisma.systemLog.create({
-          data: {
-            level: 'INFO',
+        if (!authConfig.username || !authConfig.password) {
+          const missingAuthError = `[AUTH_CREDENTIALS_MISSING] Autenticação obrigatória habilitada para ${targetUrl}, porém a senha válida do usuário "${authConfig.username || 'não informado'}" está ausente no banco (havia apenas máscara). No Cockpit de Agentes, digite a senha real no campo "Senha de Acesso" e clique em Salvar/Executar — auditoria interrompida para não auditar apenas a tela de login.`;
+          await SystemLogRepository.create({
+            level: 'ERROR',
             module: 'SCRAPER',
             correlationId,
-            message: `[SCRAPER] [AUTH] Extração configurada com credenciais de autenticação para: ${targetUrl} (Usuário: ${authConfig.username || 'autenticado'})`,
-          },
-        }).catch(() => {});
-      }
-
-      // Log operacional: Início da extração
-      await prisma.systemLog.create({
-        data: {
+            message: `🔒 [SCRAPER] ${missingAuthError}`,
+          });
+          throw new Error(missingAuthError);
+        }
+        await SystemLogRepository.create({
           level: 'INFO',
           module: 'SCRAPER',
           correlationId,
-          message: `[SCRAPER] [FIRECRAWL] Acionando extração de página via Firecrawl para: ${targetUrl} (Cliente: ${clientName})${authConfig?.hasAuth ? ' [COM AUTENTICAÇÃO]' : ''}`,
-        },
-      }).catch(() => {});
+          message: `[SCRAPER] [AUTH] Extração configurada com credenciais de autenticação para: ${targetUrl} (Usuário: ${authConfig.username || 'autenticado'})`,
+        });
+      }
 
-      // 2 & 3. Scraping Exclusivo via Firecrawl + Hash SHA-256 + MongoDB
+      // Log operacional: Início da extração
+      await SystemLogRepository.create({
+        level: 'INFO',
+        module: 'SCRAPER',
+        correlationId,
+        message: `[SCRAPER] [FIRECRAWL] Acionando extração de página via Firecrawl para: ${targetUrl} (Cliente: ${clientName})${authConfig?.hasAuth ? ' [COM AUTENTICAÇÃO]' : ''}`,
+      });
+
+      // 2 & 3. Scraping Exclusivo via Firecrawl / Puppeteer Autenticado + Varredura Multipágina + Hash SHA-256 + MongoDB
       const firecrawlResult = await withSpan(
         'audit.scrape',
         {
@@ -162,7 +184,14 @@ export class AuditExecutionService {
           'http.url': targetUrl,
           'audit.agent_module_id': agentModuleId,
         },
-        async () => await FirecrawlService.scrape(targetUrl, agentModuleId, finalClientId, authConfig)
+        async () =>
+          await FirecrawlService.scrape(
+            targetUrl,
+            agentModuleId,
+            finalClientId,
+            authConfig,
+            correlationId
+          )
       );
 
       // T04: Validação estrita de integridade do conteúdo extraído
@@ -188,43 +217,56 @@ export class AuditExecutionService {
         targetUrl: effectiveTargetUrl,
       });
 
-      // Telemetria forense: Registra êxito de login / acesso restrito autorizado
-      if (authConfig?.hasAuth && firecrawlResult.authSuccess) {
-        await prisma.systemLog.create({
-          data: {
+      const crawledPagesCount = firecrawlResult.navigatedPages?.length || 1;
+
+      // Telemetria forense complementar caso o serviço subjacente tenha sido mockado sem emitir os logs granulares em tempo real
+      if (!firecrawlResult.telemetryLogged) {
+        if (authConfig?.hasAuth && firecrawlResult.authSuccess) {
+          await SystemLogRepository.create({
             level: 'INFO',
             module: 'SCRAPER',
             correlationId,
-            message: `[SCRAPER] [AUTH_SUCCESS] Login na página efetuado com sucesso: sessão autorizada confirmada e conteúdo restrito extraído (${firecrawlResult.markdown.length} caracteres) para ${targetUrl} (Usuário: ${authConfig.username || 'autenticado'})`,
+            message: `🔐 [SCRAPER] [AUTH_SUCCESS] Login na página efetuado com sucesso: sessão autorizada confirmada e ${crawledPagesCount} página(s) extraída(s) (${firecrawlResult.markdown.length} caracteres) para ${targetUrl} (Usuário: ${authConfig.username || 'autenticado'})`,
             details: JSON.stringify({
+              event: 'AUTH_SUCCESS',
               url: targetUrl,
+              authenticatedUrl: firecrawlResult.authenticatedUrl || targetUrl,
               username: authConfig.username,
               source: firecrawlResult.source,
               loginDetected: firecrawlResult.loginDetected ?? true,
+              pagesVisited: crawledPagesCount,
               charsExtracted: firecrawlResult.markdown.length,
               tokensCount: firecrawlResult.tokensCount,
               contentHash: firecrawlResult.contentHash,
               timestamp: new Date().toISOString(),
             }),
-          },
-        }).catch(() => {});
+          });
+        } else if (authConfig?.hasAuth && firecrawlResult.loginDetected && !firecrawlResult.authSuccess) {
+          await SystemLogRepository.create({
+            level: 'WARN',
+            module: 'SCRAPER',
+            correlationId,
+            message: `⚠️ [SCRAPER] [AUTH_FAILED] Formulário de login detectado em ${targetUrl}, mas a sessão autenticada não pôde ser estabelecida para o usuário "${authConfig.username || 'informado'}". Verifique usuário e senha do módulo.`,
+          });
+        }
       }
 
-      await prisma.systemLog.create({
-        data: {
-          level: 'INFO',
-          module: 'SCRAPER',
-          correlationId,
-          message: `[SCRAPER] [FIRECRAWL] Conteúdo extraído em Markdown limpo (${firecrawlResult.markdown.length} caracteres) | Hash SHA-256: ${firecrawlResult.contentHash} | Persistido em 'module_scrape_data'`,
-          details: JSON.stringify({
-            moduleId: agentModuleId,
-            url: targetUrl,
-            contentHash: firecrawlResult.contentHash,
-            source: firecrawlResult.source,
-            savedRecordId: firecrawlResult.savedRecordId,
-          }),
-        },
-      }).catch(() => {});
+      await SystemLogRepository.create({
+        level: 'INFO',
+        module: 'SCRAPER',
+        correlationId,
+        message: `[SCRAPER] [FIRECRAWL] Conteúdo consolidado de ${crawledPagesCount} página(s) em Markdown limpo (${firecrawlResult.markdown.length} caracteres) | Hash SHA-256: ${firecrawlResult.contentHash} | Persistido em 'module_scrape_data'`,
+        details: JSON.stringify({
+          moduleId: agentModuleId,
+          url: targetUrl,
+          authenticatedUrl: firecrawlResult.authenticatedUrl,
+          pagesVisited: crawledPagesCount,
+          navigatedPages: firecrawlResult.navigatedPages || [],
+          contentHash: firecrawlResult.contentHash,
+          source: firecrawlResult.source,
+          savedRecordId: firecrawlResult.savedRecordId,
+        }),
+      });
 
       // 4. Detecção e Adição de Tags a partir do Scrap da URL Alvo Oficial para Otimização de Busca dos Chunks
       const scrapedPageTags = ScraperService.detectRegulatoryTags(firecrawlResult.markdown, '');
@@ -250,22 +292,20 @@ export class AuditExecutionService {
         ).catch(() => {});
       }
 
-      await prisma.systemLog.create({
-        data: {
-          level: 'INFO',
-          module: 'SCRAPER',
-          correlationId,
-          message: `🏷️ [SCRAPER] [AUTO_TAGGING] Tags adicionadas após scraping da URL Alvo: [${scrapedPageTags.join(', ')}] | Escopo otimizado para busca de chunks: [${combinedAuditTags.join(', ')}]${newlyDiscoveredTags.length > 0 ? ` (+${newlyDiscoveredTags.length} novas tags vinculadas ao módulo)` : ''}`,
-          details: JSON.stringify({
-            url: targetUrl,
-            configuredModuleTags: rawModuleTags,
-            scrapedPageTags,
-            newlyDiscoveredTags,
-            effectiveAuditTags: combinedAuditTags,
-            timestamp: new Date().toISOString(),
-          }),
-        },
-      }).catch(() => {});
+      await SystemLogRepository.create({
+        level: 'INFO',
+        module: 'SCRAPER',
+        correlationId,
+        message: `🏷️ [SCRAPER] [AUTO_TAGGING] Tags adicionadas após scraping da URL Alvo: [${scrapedPageTags.join(', ')}] | Escopo otimizado para busca de chunks: [${combinedAuditTags.join(', ')}]${newlyDiscoveredTags.length > 0 ? ` (+${newlyDiscoveredTags.length} novas tags vinculadas ao módulo)` : ''}`,
+        details: JSON.stringify({
+          url: targetUrl,
+          configuredModuleTags: rawModuleTags,
+          scrapedPageTags,
+          newlyDiscoveredTags,
+          effectiveAuditTags: combinedAuditTags,
+          timestamp: new Date().toISOString(),
+        }),
+      });
 
       // 5. Resolução Dinâmica de Normas no Banco de Dados através das Tags Otimizadas
       const retrievalStartedAt = Date.now();
@@ -303,36 +343,34 @@ export class AuditExecutionService {
       );
 
       // Log operacional dedicado das normas e arquivos normativos acionados na telemetria
-      await prisma.systemLog.create({
-        data: {
-          level: 'INFO',
-          module: 'AI_NORMS',
-          correlationId,
-          message: `📚 [AI_NORMS] ${combinedNormsList.length} arquivo(s)/norma(s) regulatória(s) carregados para comunicação com IA: ${combinedNormsList.slice(0, 3).join(' | ')}${combinedNormsList.length > 3 ? ` (+${combinedNormsList.length - 3} normas)` : ''}`,
-          details: JSON.stringify({
-            moduleId: agentModuleId,
-            moduleName,
-            tags: moduleTags,
-            totalNormsCount: combinedNormsList.length,
-            normsAndFilesUsed: combinedNormsList,
-            databaseNormsCount: agentContext.retrievalSource?.startsWith('MongoDB')
-              ? agentContext.resolvedDbNorms?.length || 0
-              : 0,
-            retrievalStatus: agentContext.retrievalStatus,
-            retrievalTimeMs,
-            retrievalCandidatesCount: agentContext.retrievalCandidatesCount || 0,
-            retrievalDiagnostics: agentContext.retrievalDiagnostics || null,
-            retrievedChunks: (agentContext.resolvedDbNorms || []).map((norm) => ({
-              code: norm.normCode,
-              article: norm.article,
-              score: norm.relevanceScore,
-            })),
-            sources: agentContext.retrievalSource
-              ? [agentContext.retrievalSource]
-              : ['Nenhum contexto normativo recuperado'],
-          }),
-        },
-      }).catch(() => {});
+      await SystemLogRepository.create({
+        level: 'INFO',
+        module: 'AI_NORMS',
+        correlationId,
+        message: `📚 [AI_NORMS] ${combinedNormsList.length} arquivo(s)/norma(s) regulatória(s) carregados para comunicação com IA: ${combinedNormsList.slice(0, 3).join(' | ')}${combinedNormsList.length > 3 ? ` (+${combinedNormsList.length - 3} normas)` : ''}`,
+        details: JSON.stringify({
+          moduleId: agentModuleId,
+          moduleName,
+          tags: moduleTags,
+          totalNormsCount: combinedNormsList.length,
+          normsAndFilesUsed: combinedNormsList,
+          databaseNormsCount: agentContext.retrievalSource?.startsWith('MongoDB')
+            ? agentContext.resolvedDbNorms?.length || 0
+            : 0,
+          retrievalStatus: agentContext.retrievalStatus,
+          retrievalTimeMs,
+          retrievalCandidatesCount: agentContext.retrievalCandidatesCount || 0,
+          retrievalDiagnostics: agentContext.retrievalDiagnostics || null,
+          retrievedChunks: (agentContext.resolvedDbNorms || []).map((norm) => ({
+            code: norm.normCode,
+            article: norm.article,
+            score: norm.relevanceScore,
+          })),
+          sources: agentContext.retrievalSource
+            ? [agentContext.retrievalSource]
+            : ['Nenhum contexto normativo recuperado'],
+        }),
+      });
 
       // Adaptador para o formato do ReconciliationEngine
       const extractedEntities = ScraperService.extractEntities(
@@ -399,23 +437,21 @@ export class AuditExecutionService {
           ? `🔄 [AI_INVOCATION] [CACHE_INVALIDATED] Alteração detectada (${reconMeta.evictionReason || 'contexto_atualizado'}) — cache anterior removido. Invocando IA com Skill: "${effectiveSkill}" | Contexto com ${combinedNormsList.length} normas ativas para tags: [${moduleTags.join(', ')}]`
           : `[AI_INVOCATION] Invocando IA com Skill: "${effectiveSkill}" | Contexto com ${combinedNormsList.length} normas ativas para tags: [${moduleTags.join(', ')}]`;
 
-      await prisma.systemLog.create({
-        data: {
-          level: 'INFO',
-          module: 'AI_ENGINE',
-          correlationId,
-          message: invocationMessage,
-          details: JSON.stringify({
-            cacheHit: reconMeta.cacheHit,
-            cacheKey: reconMeta.cacheKey || null,
-            evictedPreviousKey: reconMeta.evictedPreviousKey || null,
-            evictionReason: reconMeta.evictionReason || null,
-            tokensSavedByCache: reconMeta.tokensSavedByCache || 0,
-            activeNormsCount: combinedNormsList.length,
-            tags: moduleTags,
-          }),
-        },
-      }).catch(() => {});
+      await SystemLogRepository.create({
+        level: 'INFO',
+        module: 'AI_ENGINE',
+        correlationId,
+        message: invocationMessage,
+        details: JSON.stringify({
+          cacheHit: reconMeta.cacheHit,
+          cacheKey: reconMeta.cacheKey || null,
+          evictedPreviousKey: reconMeta.evictedPreviousKey || null,
+          evictionReason: reconMeta.evictionReason || null,
+          tokensSavedByCache: reconMeta.tokensSavedByCache || 0,
+          activeNormsCount: combinedNormsList.length,
+          tags: moduleTags,
+        }),
+      });
 
       const executionTimeMs = Date.now() - startTime;
 
@@ -436,32 +472,30 @@ export class AuditExecutionService {
         logMessage = `⚠️ [AI_FALLBACK_TRIGGERED] Veredito contingencial: ${recon.verdict} (Score: ${recon.score}) | Provedor de IA indisponível (0 tokens) | Fallback Heurístico acionado | Latência: ${executionTimeMs}ms | Normas: ${recon.sourcesUsed.length}`;
       }
 
-      await prisma.systemLog.create({
-        data: {
-          level: logLevel,
-          module: 'AI_ENGINE',
-          correlationId,
-          message: logMessage,
-          details: JSON.stringify({
-            aiModelUsed: recon.aiModelUsed,
-            aiInvoked: !aiInvocationSkipped && !reconMeta.cacheHit,
-            cacheHit: reconMeta.cacheHit,
-            tokensSavedByCache: reconMeta.tokensSavedByCache || 0,
-            heuristicFallback: isHeuristicFallback,
-            retrievalStatus,
-            retrievalCandidatesCount: agentContext.retrievalCandidatesCount || 0,
-            retrievalDiagnostics: agentContext.retrievalDiagnostics || null,
-            verdict: recon.verdict,
-            score: recon.score,
-            promptTokens: recon.promptTokens,
-            completionTokens: recon.completionTokens,
-            totalTokens: recon.totalTokens,
-            executionTimeMs,
-            sourcesUsed: recon.sourcesUsed,
-            summary: recon.summary,
-          }),
-        },
-      }).catch(() => {});
+      await SystemLogRepository.create({
+        level: logLevel,
+        module: 'AI_ENGINE',
+        correlationId,
+        message: logMessage,
+        details: JSON.stringify({
+          aiModelUsed: recon.aiModelUsed,
+          aiInvoked: !aiInvocationSkipped && !reconMeta.cacheHit,
+          cacheHit: reconMeta.cacheHit,
+          tokensSavedByCache: reconMeta.tokensSavedByCache || 0,
+          heuristicFallback: isHeuristicFallback,
+          retrievalStatus,
+          retrievalCandidatesCount: agentContext.retrievalCandidatesCount || 0,
+          retrievalDiagnostics: agentContext.retrievalDiagnostics || null,
+          verdict: recon.verdict,
+          score: recon.score,
+          promptTokens: recon.promptTokens,
+          completionTokens: recon.completionTokens,
+          totalTokens: recon.totalTokens,
+          executionTimeMs,
+          sourcesUsed: recon.sourcesUsed,
+          summary: recon.summary,
+        }),
+      });
 
       // Gera Contrato Estruturado de Alta Confiabilidade
       const structuredContract = AIStructuredContractAdapter.toStructuredContract(recon, auditReportId);
@@ -535,52 +569,49 @@ export class AuditExecutionService {
       const { traceId } = getActiveTraceIds();
 
       // Log de sucesso com telemetria de guardrails
-      await prisma.systemLog.create({
-        data: {
-          level: 'INFO',
-          module: 'RECONCILIATION',
-          correlationId,
-          message: `[RECONCILIATION] Auditoria concluída com sucesso para "${clientName}" | ${recon.violations.length} infrações detectadas | Grounding: ${recon.groundingScore ?? 100}% | Status: COMPLETED | Tempo: ${executionTimeMs}ms`,
-          details: JSON.stringify({
-            auditReportId,
-            traceId,
-            appVersion: env.APP_VERSION,
-            score: recon.score,
-            verdict: recon.verdict,
-            violationsCount: recon.violations.length,
-            executionTimeMs,
-            groundingScore: recon.groundingScore ?? 100,
-            hallucinationRisk: recon.hallucinationRisk ?? 'NONE',
-            guardrailsApplied: recon.guardrailsApplied ?? false,
-            hallucinationsInterceptedCount: recon.hallucinationsInterceptedCount ?? 0,
-          }),
-        },
-      }).catch(() => {});
+      await SystemLogRepository.create({
+        level: 'INFO',
+        module: 'RECONCILIATION',
+        correlationId,
+        message: `[RECONCILIATION] Auditoria concluída com sucesso para "${clientName}" | ${recon.violations.length} infrações detectadas | Grounding: ${recon.groundingScore ?? 100}% | Status: COMPLETED | Tempo: ${executionTimeMs}ms`,
+        details: JSON.stringify({
+          auditReportId,
+          traceId,
+          appVersion: env.APP_VERSION,
+          score: recon.score,
+          verdict: recon.verdict,
+          violationsCount: recon.violations.length,
+          executionTimeMs,
+          groundingScore: recon.groundingScore ?? 100,
+          hallucinationRisk: recon.hallucinationRisk ?? 'NONE',
+          guardrailsApplied: recon.guardrailsApplied ?? false,
+          hallucinationsInterceptedCount: recon.hallucinationsInterceptedCount ?? 0,
+        }),
+      });
 
       // 7. Fluxo de Governança e Revisão do Auditor (HITL - Human-in-the-Loop)
       // O laudo concluído pela IA é encaminhado para o Cockpit / Menu "Revisão de Laudos".
       // O e-mail para a clínica NÃO é disparado automaticamente; aguarda revisão e confirmação do auditor.
-      await prisma.systemLog.create({
-        data: {
-          level: 'INFO',
-          module: 'AUDIT_WORKFLOW',
-          correlationId,
-          message: `[AUDIT_AWAITING_REVIEW] Laudo ${auditReportId} gerado pela IA com sucesso. Encaminhado para a fila de Revisão & Confirmação do Auditor (Menu Revisão de Laudos) antes do envio do e-mail oficial à clínica "${clientName}".`,
-          details: JSON.stringify({
-            auditReportId,
-            traceId,
-            appVersion: env.APP_VERSION,
-            clientId: finalClientId,
-            clientName,
-            targetUrl,
-            score: recon.score,
-            verdict: recon.verdict,
-            reviewStatus: 'PENDING_REVIEW',
-            auditorReviewed: false,
-            emailSent: false,
-          }),
-        },
-      }).catch(() => {});
+      await SystemLogRepository.create({
+        level: 'INFO',
+        module: 'AUDIT_WORKFLOW',
+        correlationId,
+        message: `[AUDIT_AWAITING_REVIEW] Laudo ${auditReportId} gerado pela IA com sucesso. Encaminhado para a fila de Revisão & Confirmação do Auditor (Menu Revisão de Laudos) antes do envio do e-mail oficial à clínica "${clientName}".`,
+        details: JSON.stringify({
+          auditReportId,
+          traceId,
+          appVersion: env.APP_VERSION,
+          clientId: finalClientId,
+          clientName,
+          targetUrl,
+          score: recon.score,
+          verdict: recon.verdict,
+          reviewStatus: 'PENDING_REVIEW',
+          auditorReviewed: false,
+          emailSent: false,
+        }),
+      });
+      publishTelemetryEvent('AUDIT_COMPLETED');
 
       auditExecLog.info(
         { auditReportId, executionTimeMs, verdict: recon.verdict, score: recon.score },
@@ -610,15 +641,14 @@ export class AuditExecutionService {
         },
       }).catch(() => {});
 
-      await prisma.systemLog.create({
-        data: {
-          level: 'ERROR',
-          module: 'AUDIT_WORKER',
-          correlationId,
-          message: `[AUDIT_ERROR] Falha no processamento da auditoria: ${error.message}`,
-          details: error.stack,
-        },
-      }).catch(() => {});
+      await SystemLogRepository.create({
+        level: 'ERROR',
+        module: 'AUDIT_WORKER',
+        correlationId,
+        message: `[AUDIT_ERROR] Falha no processamento da auditoria: ${error.message}`,
+        details: error.stack,
+      });
+      publishTelemetryEvent('AUDIT_FAILED');
 
       throw error;
     }
