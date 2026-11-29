@@ -274,6 +274,34 @@ export class TelemetryController {
             ? `CRM/${resolvedClient.crmUf || '-'} ${resolvedClient.crmResponsavel}`
             : 'Não informado';
 
+          // Recupera lista de todas as telas raspadas e botões de confirmação clicados nos logs operacionais desta auditoria
+          let scrapedScreens: any[] = [];
+          let confirmationsClicked: any[] = [];
+          for (const l of recentLogs) {
+            if (l.correlationId !== r.id || !l.details) continue;
+            try {
+              const det = JSON.parse(l.details);
+              if (Array.isArray(det.navigatedPages) && det.navigatedPages.length > scrapedScreens.length) {
+                scrapedScreens = det.navigatedPages;
+              }
+              if (Array.isArray(det.confirmationsClicked) && det.confirmationsClicked.length > confirmationsClicked.length) {
+                confirmationsClicked = det.confirmationsClicked;
+              }
+            } catch {
+              // Ignora JSON inválido
+            }
+          }
+          if (scrapedScreens.length === 0 && r.targetUrl) {
+            scrapedScreens = [
+              {
+                step: 1,
+                url: r.targetUrl,
+                title: resolvedClientName,
+                origin: 'INITIAL',
+              },
+            ];
+          }
+
           return {
             id: r.id,
             targetUrl: r.targetUrl || 'N/A',
@@ -290,6 +318,8 @@ export class TelemetryController {
             costBrl: cost.costBrl,
             executionTimeMs: r.executionTimeMs ?? 0,
             sourcesUsed: r.sourcesUsed || [],
+            scrapedScreens,
+            confirmationsClicked,
             violationsCount: r.violations?.length || 0,
             createdAt: r.createdAt,
           };

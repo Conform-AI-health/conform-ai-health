@@ -452,6 +452,194 @@ describe('🧪 Suíte de Testes: Autenticação de Scraping, Telemetria e Auto-T
         })
       ).rejects.toThrow(/\[AUTH_LOGIN_FAILED\].*Acesso recusado/);
     });
+
+    it('discoverPrioritizedInternalLinks deve priorizar links de linhas de tabelas (TABLE_LINK) sobre filtros e emitir CONFIRMATION_CLICK + TABLE_LINKS na telemetria', async () => {
+      const htmlComTabela = `
+        <html>
+          <body>
+            <header><a href="/?card=aguardando">Aguardando</a></header>
+            <table>
+              <thead>
+                <tr><th><a href="/?ordem_sla=sla_asc">SITUAÇÃO SLA</a></th></tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><a href="/caso/22">SIGO-B08-AURORA</a></td>
+                  <td><a href="/caso/22">Revisar</a></td>
+                </tr>
+                <tr>
+                  <td><a href="/caso/20">SIGO-B02-AURORA</a></td>
+                </tr>
+              </tbody>
+            </table>
+            <form action="/sair"><button type="submit">Sair</button></form>
+          </body>
+        </html>
+      `;
+
+      const prioritized = ScraperService.discoverPrioritizedInternalLinks(
+        'https://portal-auditia.med.br/',
+        htmlComTabela
+      );
+
+      expect(prioritized[0]).toMatchObject({
+        url: 'https://portal-auditia.med.br/caso/22',
+        origin: 'TABLE_LINK',
+      });
+      expect(prioritized[1]).toMatchObject({
+        url: 'https://portal-auditia.med.br/caso/20',
+        origin: 'TABLE_LINK',
+      });
+      // Link de ordenação no <thead> deve ser ignorado
+      expect(prioritized.some((p) => p.url.includes('ordem_sla'))).toBe(false);
+
+      vi.spyOn(ScraperService, 'scrape').mockImplementationOnce(async () => {
+        const emit = (ScraperService as any).emitTelemetryEvent?.bind(ScraperService);
+        const navPages = [
+          {
+            step: 1,
+            url: 'https://portal-auditia.med.br/termo',
+            title: 'Termo de Ciência · AuditIA',
+            statusCode: 200,
+            charsExtracted: 420,
+            linksDiscovered: 0,
+            origin: 'POST_LOGIN' as const,
+            confirmationClicked: 'Aceitar e continuar',
+            durationMs: 110,
+          },
+          {
+            step: 2,
+            url: 'https://portal-auditia.med.br/',
+            title: 'Painel de auditoria médica · AuditIA',
+            statusCode: 200,
+            charsExtracted: 950,
+            linksDiscovered: 2,
+            tableLinksCount: 2,
+            origin: 'CONFIRMATION_BUTTON' as const,
+            linkLabel: 'Aceitar e continuar',
+            durationMs: 140,
+          },
+          {
+            step: 3,
+            url: 'https://portal-auditia.med.br/caso/22',
+            title: 'Caso 22 · AuditIA',
+            statusCode: 200,
+            charsExtracted: 1850,
+            linksDiscovered: 1,
+            origin: 'TABLE_LINK' as const,
+            linkLabel: 'SIGO-B08-AURORA',
+            durationMs: 130,
+          },
+        ];
+        if (emit) {
+          await emit({
+            type: 'AUTH_SUCCESS',
+            loginUrl: 'https://portal-auditia.med.br/login',
+            authenticatedUrl: 'https://portal-auditia.med.br/termo',
+            username: 'auditor-aurora',
+            loginDetected: true,
+            engine: 'PUPPETEER',
+            timestamp: new Date().toISOString(),
+          });
+          await emit({
+            type: 'CONFIRMATION_CLICK',
+            fromUrl: 'https://portal-auditia.med.br/termo',
+            toUrl: 'https://portal-auditia.med.br/',
+            buttonText: 'Aceitar e continuar',
+            checkboxesChecked: ['Li e aceito as condições de uso responsável.'],
+            timestamp: new Date().toISOString(),
+          });
+          await emit({
+            type: 'TABLE_LINKS_DISCOVERED',
+            pageUrl: 'https://portal-auditia.med.br/',
+            pageTitle: 'Painel de auditoria médica · AuditIA',
+            tableLinks: [
+              { url: 'https://portal-auditia.med.br/caso/22', label: 'SIGO-B08-AURORA' },
+              { url: 'https://portal-auditia.med.br/caso/20', label: 'SIGO-B02-AURORA' },
+            ],
+            timestamp: new Date().toISOString(),
+          });
+          for (const np of navPages) {
+            await emit({
+              type: 'PAGE_NAVIGATION',
+              step: np.step,
+              totalQueued: 3,
+              url: np.url,
+              title: np.title,
+              statusCode: 200,
+              charsExtracted: np.charsExtracted,
+              linksDiscovered: np.linksDiscovered,
+              tableLinksCount: np.tableLinksCount,
+              origin: np.origin,
+              linkLabel: np.linkLabel,
+              authenticated: true,
+              engine: 'PUPPETEER',
+              timestamp: new Date().toISOString(),
+            });
+          }
+          await emit({
+            type: 'CRAWL_SUMMARY',
+            targetUrl: 'https://portal-auditia.med.br/login',
+            authenticated: true,
+            totalPagesVisited: 3,
+            navigatedPages: navPages,
+            confirmationsClicked: [
+              {
+                fromUrl: 'https://portal-auditia.med.br/termo',
+                toUrl: 'https://portal-auditia.med.br/',
+                buttonText: 'Aceitar e continuar',
+                checkboxesChecked: ['Li e aceito as condições de uso responsável.'],
+                timestamp: new Date().toISOString(),
+              },
+            ],
+            totalChars: 3220,
+            engine: 'PUPPETEER',
+            timestamp: new Date().toISOString(),
+          });
+        }
+        return {
+          url: 'https://portal-auditia.med.br/login',
+          mode: 'PUPPETEER',
+          title: 'Painel de auditoria médica · AuditIA',
+          rawHtmlLength: 6000,
+          cleanMarkdown: '# Painel AuditIA\n## Caso 22\nPET-CT oncológico',
+          tokensEstimatedRaw: 1500,
+          tokensEstimatedClean: 800,
+          tokensSavedPercentage: 46,
+          detectedTags: ['CFM', 'ANS'],
+          extractedEntities: {
+            crms: [],
+            rqes: [],
+            states: [],
+            hasBeforeAfterMention: false,
+            hasPromotionalPricing: false,
+            hasGuaranteedResultMention: false,
+          },
+          authSuccess: true,
+          loginDetected: true,
+          navigatedPages: navPages,
+        } as any;
+      });
+
+      const systemLogSpy = vi.spyOn(prisma.systemLog, 'create').mockResolvedValue({ id: 'l1' } as any);
+
+      const res = await ClientScraperService.scrapeClientAsset({
+        url: 'https://portal-auditia.med.br/login',
+        correlationId: 'rep-full-crawl',
+        auth: {
+          hasAuth: true,
+          username: 'auditor-aurora',
+          password: 'SenhaRealForte!2026',
+        },
+      });
+
+      expect(res.navigatedPages).toHaveLength(3);
+      const msgs = systemLogSpy.mock.calls.map((c: any) => c[0]?.data?.message || '');
+      expect(msgs.some((m: string) => m.includes('[SCRAPER] [CONFIRMATION_CLICK]'))).toBe(true);
+      expect(msgs.some((m: string) => m.includes('[SCRAPER] [TABLE_LINKS]'))).toBe(true);
+      expect(msgs.some((m: string) => m.includes('[LINK DE TABELA]'))).toBe(true);
+      expect(msgs.some((m: string) => m.includes('[SCRAPER] [NAVIGATION_COMPLETE]'))).toBe(true);
+    });
   });
 
   describe('T38: Otimização de Busca dos Chunks RAG com Tags Dinâmicas', () => {

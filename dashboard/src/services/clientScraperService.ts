@@ -2,7 +2,12 @@ import crypto from 'crypto';
 import axios from 'axios';
 import { prisma } from '../config/prisma.js';
 import { env } from '../config/env.js';
-import { ScraperService, NavigatedPageInfo, ScrapeTelemetryEvent } from './scraperService.js';
+import {
+  ScraperService,
+  NavigatedPageInfo,
+  ConfirmationActionInfo,
+  ScrapeTelemetryEvent,
+} from './scraperService.js';
 import { SystemLogRepository } from '../repositories/systemLogRepository.js';
 import { publishTelemetryEvent } from '../shared/telemetryEvents.js';
 import { CircuitBreaker } from '../shared/circuitBreaker.js';
@@ -45,6 +50,7 @@ export interface ClientScrapeResult {
   loginDetected?: boolean;
   authenticatedUrl?: string;
   navigatedPages?: NavigatedPageInfo[];
+  confirmationsClicked?: ConfirmationActionInfo[];
   telemetryLogged?: boolean;
 }
 
@@ -131,6 +137,7 @@ export class ClientScraperService {
     let loginDetected = false;
     let authenticatedUrl: string | undefined;
     let navigatedPages: NavigatedPageInfo[] = [];
+    let confirmationsClicked: ConfirmationActionInfo[] = [];
     let authTelemetryEmitted = false;
     let navigationTelemetryEmitted = false;
     const hasInteractiveAuth = Boolean(authConfig?.hasAuth);
@@ -198,22 +205,71 @@ export class ClientScraperService {
             timestamp: event.timestamp,
           }),
         });
-      } else if (event.type === 'PAGE_NAVIGATION') {
-        navigationTelemetryEmitted = true;
+      } else if (event.type === 'CONFIRMATION_CLICK') {
         await SystemLogRepository.create({
           level: 'INFO',
           module: 'SCRAPER',
           correlationId: effectiveCorrelationId,
-          message: `🧭 [SCRAPER] [NAVIGATION] Navegando página [${event.step}/${event.totalQueued}]${event.authenticated ? ' [AUTENTICADO]' : ''}: ${event.url} — "${event.title}" (${event.charsExtracted} chars${event.linksDiscovered > 0 ? ` | +${event.linksDiscovered} rotas descobertas` : ''} | ${event.durationMs}ms)`,
+          message: `✅ [SCRAPER] [CONFIRMATION_CLICK] Botão de confirmação acionado: "${event.buttonText}"${event.checkboxesChecked.length > 0 ? ` (Aceite marcado: ${event.checkboxesChecked.join(', ')})` : ''} | ${event.fromUrl} -> ${event.toUrl}`,
+          details: JSON.stringify({
+            event: 'CONFIRMATION_CLICK',
+            buttonText: event.buttonText,
+            checkboxesChecked: event.checkboxesChecked,
+            fromUrl: event.fromUrl,
+            toUrl: event.toUrl,
+            moduleId,
+            clientId,
+            timestamp: event.timestamp,
+          }),
+        });
+        publishTelemetryEvent('CRAWL_PROGRESS');
+      } else if (event.type === 'TABLE_LINKS_DISCOVERED') {
+        await SystemLogRepository.create({
+          level: 'INFO',
+          module: 'SCRAPER',
+          correlationId: effectiveCorrelationId,
+          message: `📋 [SCRAPER] [TABLE_LINKS] Tabela encontrada em "${event.pageTitle}" (${event.pageUrl}): ${event.tableLinks.length} link(s) de registros enfileirados para scrap (${event.tableLinks.slice(0, 5).map((l) => `${l.label} -> ${l.url}`).join(' | ')})`,
+          details: JSON.stringify({
+            event: 'TABLE_LINKS_DISCOVERED',
+            pageUrl: event.pageUrl,
+            pageTitle: event.pageTitle,
+            tableLinksCount: event.tableLinks.length,
+            tableLinks: event.tableLinks,
+            moduleId,
+            clientId,
+            timestamp: event.timestamp,
+          }),
+        });
+        publishTelemetryEvent('CRAWL_PROGRESS');
+      } else if (event.type === 'PAGE_NAVIGATION') {
+        navigationTelemetryEmitted = true;
+        const originTag =
+          event.origin === 'TABLE_LINK'
+            ? ' [LINK DE TABELA]'
+            : event.origin === 'CONFIRMATION_BUTTON'
+            ? ' [PÓS-CONFIRMAÇÃO]'
+            : event.origin === 'POST_LOGIN'
+            ? ' [PÓS-LOGIN]'
+            : event.authenticated
+            ? ' [AUTENTICADO]'
+            : '';
+        await SystemLogRepository.create({
+          level: 'INFO',
+          module: 'SCRAPER',
+          correlationId: effectiveCorrelationId,
+          message: `🧭 [SCRAPER] [NAVIGATION] Tela [${event.step}/${event.totalQueued}]${originTag} raspada: ${event.url} — "${event.title}" (${event.charsExtracted} chars${event.tableLinksCount ? ` | 📋 ${event.tableLinksCount} links de tabela` : event.linksDiscovered > 0 ? ` | +${event.linksDiscovered} rotas` : ''} | ${event.durationMs}ms)`,
           details: JSON.stringify({
             event: 'PAGE_NAVIGATION',
             step: event.step,
             totalQueued: event.totalQueued,
             url: event.url,
             title: event.title,
+            origin: event.origin,
+            linkLabel: event.linkLabel,
             statusCode: event.statusCode,
             charsExtracted: event.charsExtracted,
             linksDiscovered: event.linksDiscovered,
+            tableLinksCount: event.tableLinksCount || 0,
             durationMs: event.durationMs,
             authenticated: event.authenticated,
             engine: event.engine,
@@ -240,17 +296,21 @@ export class ClientScraperService {
         });
       } else if (event.type === 'CRAWL_SUMMARY') {
         navigationTelemetryEmitted = true;
+        const screensList = event.navigatedPages
+          .map((p) => `#${p.step} ${p.title} (${p.url})`)
+          .join(' | ');
         await SystemLogRepository.create({
           level: 'INFO',
           module: 'SCRAPER',
           correlationId: effectiveCorrelationId,
-          message: `🗺️ [SCRAPER] [NAVIGATION_COMPLETE] Varredura de páginas concluída para ${event.targetUrl}: ${event.totalPagesVisited} página(s) navegada(s) (${event.totalChars} caracteres consolidados)`,
+          message: `🗺️ [SCRAPER] [NAVIGATION_COMPLETE] Scrap finalizado em ${event.totalPagesVisited} tela(s) (${event.totalChars} chars): ${screensList}`,
           details: JSON.stringify({
             event: 'CRAWL_SUMMARY',
             targetUrl: event.targetUrl,
             authenticated: event.authenticated,
             totalPagesVisited: event.totalPagesVisited,
             navigatedPages: event.navigatedPages,
+            confirmationsClicked: event.confirmationsClicked || [],
             totalChars: event.totalChars,
             engine: event.engine,
             moduleId,
@@ -352,6 +412,7 @@ export class ClientScraperService {
           authSuccess = !!scrapeResult.authSuccess;
           loginDetected = !!scrapeResult.loginDetected;
           authenticatedUrl = scrapeResult.authenticatedUrl;
+          confirmationsClicked = scrapeResult.confirmationsClicked || [];
           navigatedPages =
             scrapeResult.navigatedPages && scrapeResult.navigatedPages.length > 0
               ? scrapeResult.navigatedPages
@@ -569,6 +630,7 @@ export class ClientScraperService {
       loginDetected,
       authenticatedUrl,
       navigatedPages,
+      confirmationsClicked,
       telemetryLogged: authTelemetryEmitted || navigationTelemetryEmitted,
     };
   }
