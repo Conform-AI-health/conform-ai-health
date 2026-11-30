@@ -73,8 +73,9 @@ describe('T26 & T32 — Segurança de Modelos de IA: BaseUrl e Cifragem AES-256-
     it('deve rejeitar e retornar null se o authTag ou ciphertext forem corrompidos (integridade GCM)', () => {
       const encrypted = encryptModelApiKey(rawApiKey)!;
       const parts = encrypted.split(':');
-      // Adultera o último caractere do ciphertext
-      parts[4] = parts[4].slice(0, -2) + 'ff';
+      // Inverte os bits do último byte do ciphertext (sempre altera o valor)
+      const lastByte = parseInt(parts[4].slice(-2), 16) ^ 0xff;
+      parts[4] = parts[4].slice(0, -2) + lastByte.toString(16).padStart(2, '0');
       const tampered = parts.join(':');
 
       const decrypted = decryptModelApiKey(tampered);
