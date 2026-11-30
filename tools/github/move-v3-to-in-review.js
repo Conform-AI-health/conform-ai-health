@@ -43,7 +43,7 @@ const statusFieldId = "PVTSSF_lADOFOE58c4BqQlUzhoof5Q";
 const inReviewOptionId = "df73e18b"; // "In Review"
 
 async function main() {
-  const items = JSON.parse(fs.readFileSync('scripts/current-demand-items.json', 'utf8'));
+  const items = JSON.parse(fs.readFileSync('tools/github/current-demand-items.json', 'utf8'));
   console.log(`🚀 Movendo ${items.length} tarefas para [In Review]...`);
 
   for (const item of items) {

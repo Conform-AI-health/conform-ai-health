@@ -42,18 +42,21 @@ const statusFieldId = "PVTSSF_lADOFOE58c4BqQlUzhoof5Q";
 const backlogOptionId = "f75ad846";
 
 const task = {
-  title: "[TASK] Identidade Visual 3D Conform.AI & Refatoração UI do Portal Web",
+  title: "[TASK] Refresh Token (1h), Recuperação de Senha & Notificação de Laudo via Resend, Circuit Breaker e Bulkhead",
   body: `## 📋 Estágio 1: Product Owner Regulatória (@compliance-specialist)
-**Como:** Gestor Regulatório, Auditor Deontológico e Usuário do Sistema ConformIA  
-**Quero:** Incorporar a nova identidade visual oficial 3D (logotipo Conform.AI) e refatorar a interface gráfica do portal web (\`dashboard-web\`)  
-**Para:** Proporcionar uma experiência visual de padrão corporativo moderno, alinhada à autoridade tecnológica e ética da plataforma em saúde digital, com alto contraste, legibilidade e harmonia com as diretrizes do CFM e LGPD.
+**Como:** Gestor de Conformidade Médica, DPO e Responsável Técnico de Clínica  
+**Quero:** Sessões seguras com Refresh Token e expiração de 1 hora, recuperação de senha via e-mail transacional (Resend), notificações automáticas de laudos concluídos para a clínica, e blindagem de resiliência com Circuit Breaker e Bulkhead  
+**Para:** Garantir conformidade com a LGPD (Art. 11 e 46 - Segurança e Acesso), comunicação ágil de inconformidades éticas (Res. CFM nº 2.336/2023) e alta disponibilidade e tolerância a falhas na infraestrutura de IA e scraping.
 
 ### Critérios de Aceite
-- [ ] Logotipo oficial 3D (\`be3f9839-118d-4ea9-bc7f-66d57b8d1b20.jpg\`) integrado na Sidebar do \`MainLayout\`, na tela de Login (\`LoginPage\`) e no favicon da aplicação.
-- [ ] Refatoração visual da navegação, cabeçalhos, painéis e cartões harmonizados com a paleta deep blue / cyan do logotipo.
-- [ ] Feedback visual aprimorado para estados ativos de navegação, status de conformidade e perfil de usuário autenticado.
-- [ ] Responsividade e acessibilidade preservadas com zero erros de compilação (\`tsc\` e \`vite build\`).
-- [ ] Suíte de testes automatizados 100% verde.
+- [ ] **Atividade 1 (Refresh Token & 1h):** Endpoint \`/auth/refresh\` com rotação de refresh token, expiração do access token reduzida para 1h, e renovação automática no cliente web via interceptor Axios.
+- [ ] **Atividade 2 (Recuperação de Senha):** Endpoints \`/auth/forgot-password\` e \`/auth/reset-password\` com envio de link seguro com token temporário via Resend Email API, além de interface web para solicitação e redefinição.
+- [ ] **Atividade 3 (Notificação de Laudo Concluído):** Ao finalizar a auditoria (status COMPLETED), disparo automático de e-mail via Resend para o e-mail cadastrado na clínica com score, veredito, resumo e link do laudo.
+- [ ] **Atividade 4 (Circuit Breaker & Bulkhead):** Implementação dos padrões de resiliência:
+  - Circuit Breaker (estados CLOSED, OPEN, HALF_OPEN) protegendo chamadas de IA e Firecrawl contra efeito cascata de falhas.
+  - Bulkhead isolando pools de concorrência máxima e filas para evitar esgotamento de recursos do servidor.
+- [ ] Testes unitários e de integração 100% aprovados (\`npx vitest run\`).
+- [ ] Compilação de produção (\`npm run build\`) executada com sucesso.
 `
 };
 
@@ -112,9 +115,8 @@ async function main() {
 
   console.log(`🎯 [Estágio 1 Concluído] Item ${itemId} posicionado no Backlog com sucesso!`);
   
-  // Salva o itemId em arquivo temporário para os estágios seguintes
   const fs = require('fs');
-  fs.writeFileSync('scripts/current-logo-item.json', JSON.stringify({ itemId, title: task.title }, null, 2));
+  fs.writeFileSync('tools/github/current-resilience-item.json', JSON.stringify({ itemId, title: task.title }, null, 2));
 }
 
 main().catch(console.error);

@@ -1,185 +1,208 @@
 # 🏥 Conform.ai — Inteligência & Governança Regulatória em Saúde
 
-> **Plataforma corporativa de auditoria contínua, governança ética e conformidade regulatória para o ecossistema de saúde digital (Desenvolvido para o Hack Brasil 2026).**
+> **Plataforma de auditoria contínua de conformidade ética e regulatória para clínicas, hospitais, operadoras e healthtechs (desenvolvida para o Hack Brasil 2026).**
 
-[![Docker Compose](https://img.shields.io/badge/Docker_Compose-v2-blue?logo=docker)](docker-compose.yml)
-[![Node.js](https://img.shields.io/badge/Node.js-20.18-green?logo=node.js)](dashboard/package.json)
+[![CI/CD](https://github.com/Conform-AI-health/conform-ai-health/actions/workflows/ci-deploy.yml/badge.svg?branch=main)](https://github.com/Conform-AI-health/conform-ai-health/actions/workflows/ci-deploy.yml)
+[![Node.js](https://img.shields.io/badge/Node.js-20.18-green?logo=node.js)](dashboard/Dockerfile)
 [![React](https://img.shields.io/badge/React-18-cyan?logo=react)](dashboard-web/package.json)
-[![Tests](https://img.shields.io/badge/Tests-131%20Passed-brightgreen)](dashboard/)
+[![MongoDB Atlas](https://img.shields.io/badge/MongoDB-Atlas_Vector_Search-47A248?logo=mongodb)](dashboard/prisma/schema.prisma)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 ---
 
-## 💡 O Problema & A Proposta de Valor
+## 💡 O Problema
 
-A operação de sistemas clínicos, a telemedicina e a comunicação em saúde no Brasil são subordinadas a diretrizes legais estritas expedidas pelo **Conselho Federal de Medicina (CFM)**, pela **Agência Nacional de Vigilância Sanitária (ANVISA)**, pela **Agência Nacional de Saúde Suplementar (ANS)** e pela **Lei Geral de Proteção de Dados (LGPD)**.
+Publicidade médica, telemedicina e tratamento de dados de pacientes no Brasil seguem regras estritas do **CFM**, da **ANVISA**, da **ANS** e da **LGPD**. Falhas comuns geram processo ético-profissional, interdição e multas:
+- falta de **CRM/RQE** no site ou nas redes;
+- preço promocional, cupom ou sorteio (mercantilização);
+- promessa de resultado e "antes e depois" sem caráter educativo;
+- exposição de dados sensíveis de pacientes.
 
-O descumprimento inadvertido dessas normas — como a ausência de identificação clara de **CRM/RQE**, a mercantilização com preços promocionais, promessas infalíveis de resultados, antes e depois sem caráter educativo ou a exposição indevida de dados sensíveis de pacientes — pode acarretar **processos ético-profissionais (PEP)**, interdição cautelar e pesadas sanções financeiras.
+Hoje essa checagem é manual, cara e pontual. O **Conform.ai** faz a auditoria de forma contínua e automática, e o laudo final sempre passa por revisão humana.
 
-O **Conform.ai** opera como uma camada autônoma e preventiva de auditoria contínua, governança de IA e adequação deontológica para **clínicas médicas, hospitais, operadoras e HealthTechs**:
+## ✅ O que a plataforma faz
 
-1. **Extração Limpa & Redução de Tokens:** Converte páginas e resoluções em Markdown limpo (via `Cheerio` e `Firecrawl API`), gerando **redução de mais de 85% no consumo de tokens** frente ao HTML bruto.
-2. **Auditoria Regulatória Híbrida & Multi-Provider:** Motor desacoplado com suporte a **Google Gemini 2.0 Flash**, **Ollama Local (Qwen 2.5)** e **Motor Heurístico Determinístico**, com chaveamento dinâmico e resiliência via Circuit Breaker e Bulkhead.
-3. **Guardrails Anti-Alucinação & Grounding Mandatório:** Nenhuma infração é gerada sem a citação precisa do artigo da norma vigente (`normCode` e `normArticle`) e a confirmação fática das evidências textuais coletadas.
-4. **Resiliência Arquitetural & Filas Assíncronas:** Processamento concorrente escalável gerenciado por **BullMQ + Redis 7** (`noeviction`), com telemetria Prometheus em tempo real e isolamento multi-tenant estrito.
+1. **Coleta o conteúdo** do site da clínica (inclusive áreas com login) via Cheerio, Puppeteer ou Firecrawl, e converte em Markdown limpo.
+2. **Busca as normas aplicáveis** no catálogo normativo com RAG (Atlas `$vectorSearch`, com fallback local), descartando normas revogadas.
+3. **Audita com IA** (Gemini, Ollama local ou motor heurístico), com guardrails que rejeitam qualquer infração sem citação de norma e artigo (`normCode` + `normArticle`) e sem evidência textual.
+4. **Gera o laudo** com veredito, severidade e evidências. O auditor aprova, rejeita ou pede ajustes; só o laudo aprovado é enviado à clínica.
+5. **Monitora a operação** em tempo real: telemetria por SSE, custos e tokens economizados por laudo.
 
 ---
 
-## 🏛️ Matriz Regulatória de Riscos e Marcos Cobertos
+## 🏛️ Normas Cobertas
 
-| Marco Regulatório | Âmbito | Regras Auditadas pelo Sistema | Severidade |
+| Marco Regulatório | Âmbito | Regras Auditadas | Severidade |
 | :--- | :--- | :--- | :--- |
 | **Resolução CFM nº 2.336/2023** | Publicidade Médica | Identificação obrigatória de CRM e UF em todos os canais | `CRÍTICA` |
-| **Resolução CFM nº 2.336/2023** | Qualificação Profissional | Proibição de anunciar especialidade sem o devido RQE | `GRAVE` |
-| **Resolução CFM nº 2.336/2023** | Vedação a Sensacionalismo | Proibição de promessas de cura, garantia de resultados ou superlativos | `CRÍTICA` |
-| **Resolução CFM nº 2.336/2023** | Não-Mercantilização | Vedação a preços promocionais, cupons, Black Friday ou sorteios | `GRAVE` |
-| **Resolução CFM nº 2.336/2023** | Imagens Clínicas | Critérios estritos para "Antes e Depois" (caráter educativo e ressalva biológica) | `MÉDIA` |
-| **Resolução CFM nº 2.454/2026** | IA na Medicina | Obrigatoriedade de supervisão e intervenção humana em laudos automatizados | `CRÍTICA` |
-| **Resolução CFM nº 2.217/2018** | Código de Ética Médica | Sigilo profissional médico, dignidade da profissão e vedação ao aliciamento | `GRAVE` |
-| **Lei nº 13.709/2018 (LGPD)** | Dados Sensíveis de Saúde | Proteção de dados de saúde de pacientes (Art. 11) e consentimento específico | `CRÍTICA` |
+| **Resolução CFM nº 2.336/2023** | Qualificação Profissional | Proibição de anunciar especialidade sem RQE | `GRAVE` |
+| **Resolução CFM nº 2.336/2023** | Sensacionalismo | Proibição de promessa de cura, garantia de resultado ou superlativos | `CRÍTICA` |
+| **Resolução CFM nº 2.336/2023** | Não-Mercantilização | Vedação a preço promocional, cupom, Black Friday ou sorteio | `GRAVE` |
+| **Resolução CFM nº 2.336/2023** | Imagens Clínicas | Critérios para "Antes e Depois" (caráter educativo e ressalva) | `MÉDIA` |
+| **Resolução CFM nº 2.454/2026** | IA na Medicina | Supervisão e intervenção humana em laudos automatizados | `CRÍTICA` |
+| **Resolução CFM nº 2.217/2018** | Código de Ética Médica | Sigilo profissional, dignidade da profissão e vedação ao aliciamento | `GRAVE` |
+| **Lei nº 13.709/2018 (LGPD)** | Dados Sensíveis de Saúde | Proteção de dados de saúde (Art. 11) e consentimento específico | `CRÍTICA` |
 
 ---
 
-## 🏗️ Arquitetura do Sistema
+## 🏗️ Arquitetura
 
 ```mermaid
 flowchart TD
-    subgraph Frontend["Frontend SPA (Porta 3000)"]
+    User["Auditor / Admin / Clínica"] --> Nginx
+
+    subgraph Frontend["Frontend (porta 3000)"]
+        Nginx["Nginx (proxy /api + SSE)"]
         UI["React 18 + Vite + Tailwind"]
-        Nginx["Nginx Reverse Proxy"]
-        UI --> Nginx
+        Nginx --> UI
     end
 
-    subgraph Backend["Backend API REST (Porta 3333)"]
-        API["Node.js 20 + Express + Zod"]
-        Auth["JWT + Refresh Tokens (Hash SHA-256)"]
-        AutoMigrate["AutoMigrate & Seed Idempotente"]
-        API --> Auth
-        API --> AutoMigrate
+    subgraph API["API REST (porta 3333)"]
+        Express["Express + Zod + JWT/RBAC"]
+        SSE["Telemetria em tempo real (SSE)"]
+        Express --> SSE
     end
 
-    subgraph Storage["Persistência & Cache"]
-        MongoDB[("MongoDB Atlas (Prisma ORM)")]
-        Redis[("Redis 7 (BullMQ - noeviction)")]
+    subgraph Worker["Worker BullMQ (porta 3001)"]
+        Scraper["Scraper (Cheerio / Puppeteer / Firecrawl)"]
+        RAG["RAG normativo"]
+        Guardrails["Guardrails anti-alucinação"]
+        Scraper --> RAG --> Guardrails
     end
 
-    subgraph Workers["Processamento Assíncrono (Porta 3001)"]
-        Worker["BullMQ Audit Worker"]
-        Scraper["Scraper Engine (Cheerio / Puppeteer / Firecrawl)"]
-        Guardrails["AI Guardrails & Grounding Engine"]
-        Worker --> Scraper
-        Worker --> Guardrails
+    subgraph Data["Dados"]
+        Mongo[("MongoDB Atlas<br/>Prisma + $vectorSearch")]
+        Redis[("Redis 7<br/>filas, locks, rate limit,<br/>circuit breaker, Pub/Sub")]
     end
 
-    subgraph AI["Inteligência Artificial (Multi-Provider)"]
-        Gemini["Google Gemini 2.0 Flash"]
-        Ollama["Ollama Local (Qwen 2.5)"]
-        Heuristic["Motor Heurístico Determinístico"]
+    subgraph AI["IA multi-provider"]
+        Gemini["Google Gemini"]
+        Ollama["Ollama (local)"]
+        Heuristic["Motor heurístico"]
     end
 
-    Nginx -->|Proxy /api/| API
-    API --> MongoDB
-    API --> Redis
+    Nginx -->|/api/v1| Express
+    Express --> Mongo
+    Express --> Redis
     Worker --> Redis
-    Worker --> MongoDB
-    Worker --> AI
+    Worker --> Mongo
+    Guardrails --> AI
+    Worker -. "PUBLISH telemetry:events" .-> Redis
+    Redis -. SUBSCRIBE .-> SSE
 ```
 
+Fluxo completo da aplicação: [`docs/conformia-application-flow.svg`](docs/conformia-application-flow.svg).
+
+| Camada | Tecnologias e decisões |
+| :--- | :--- |
+| **Backend** | Node.js 20, Express, TypeScript, Zod, Prisma, camada de repositórios e services |
+| **Filas** | BullMQ + Redis 7 (`noeviction`), agendador único, crawl com estado persistido |
+| **IA** | Gemini, Ollama e heurística, com troca dinâmica; contrato de saída estruturado e guardrails de citação |
+| **RAG** | Chunking semântico, embeddings, Atlas `$vectorSearch` com fallback local, filtro de normas revogadas |
+| **Resiliência** | Circuit breaker, bulkhead e rate limit compartilhados via Redis, com fallback em memória |
+| **Segurança** | Isolamento multi-tenant, anti-SSRF (DNS rebinding, IPv6), refresh token com hash, segredos criptografados |
+| **Observabilidade** | Logs estruturados com `pino` (dados sensíveis mascarados), tracing OpenTelemetry (HTTP → fila → worker), telemetria por SSE |
+| **Frontend** | React 18, Vite, Tailwind, RBAC na interface |
+| **Entrega** | Docker Compose, GitHub Actions, imagens no GHCR com tag imutável `sha-<commit>`, deploy em AWS EC2 |
+
 ---
 
-## ⚡ Metodologia de Economia de Tokens (Benchmark)
+## ⚡ Economia de Tokens (benchmark reproduzível)
 
-O sistema implementa uma camada de otimização de entrada antes de qualquer chamada aos LLMs:
-1. **Sanitização Semântica:** Remoção de tags HTML, scripts, estilos CSS, iframes e navegações irrelevantes, transformando o DOM em Markdown estruturado.
-2. **Deduplicação por Hash SHA-256:** Cada versão de página extraída gera um hash SHA-256 único persistido em `module_scrape_data`. Quando o conteúdo não sofre alterações, reutiliza-se o contexto pré-computado, resultando em:
-   - **85% a 92% de redução no consumo de tokens de entrada (Prompt Tokens)**;
-   - Redução da latência de inferência de **~4.5s para ~0.8s**;
-   - Economia proporcional de custos operacionais de API.
+Antes de chamar a IA, o HTML é convertido em Markdown limpo: saem scripts, estilos, SVG, iframes e navegação. Em 9 páginas públicas de hospitais, laboratórios e portais regulatórios, a economia medida foi:
+
+| Amostra | Tokens brutos | Tokens limpos | Economia |
+| :--- | ---: | ---: | ---: |
+| Sites institucionais de saúde (8 páginas) | 626.519 | 15.126 | **97,6%** |
+| Texto de norma (LGPD no Planalto) | 77.563 | 27.513 | **64,5%** |
+| **Total ponderado (9 páginas)** | **704.082** | **42.639** | **93,9%** |
+
+Para reproduzir: `npm --prefix dashboard run benchmark:tokens`. Metodologia e tabela completa em [`docs/benchmarks/token-reduction-methodology.md`](docs/benchmarks/token-reduction-methodology.md).
+
+Além disso, cada página coletada recebe um hash SHA-256: se o conteúdo não mudou, a auditoria reaproveita o contexto já processado.
 
 ---
 
-## 🚀 Como Executar a Aplicação
+## 🚀 Como Executar
 
-### 1. Pré-requisitos
-- [Docker](https://docs.docker.com/get-docker/) e [Docker Compose](https://docs.docker.com/compose/) instalados (versão v2 ou superior);
-- Arquivo de configuração de ambiente `.env` preenchido a partir do `.env.example`.
+### Pré-requisitos
+- [Docker](https://docs.docker.com/get-docker/) e Docker Compose v2;
+- `.env` criado a partir do `.env.example` (no mínimo `DATABASE_URL` do MongoDB, `JWT_SECRET` e `JWT_REFRESH_SECRET`).
 
-### 2. Execução Rápida via Docker Compose (Recomendado)
-A stack completa sobe pronta para uso com um único comando:
+### Docker Compose (recomendado)
 
 ```bash
-# 1. Clone o repositório
 git clone https://github.com/Conform-AI-health/conform-ai-health.git
 cd conform-ai-health
-
-# 2. Configure as variáveis de ambiente
-cp .env.example .env
-# Edite o .env informando sua DATABASE_URL do MongoDB e chaves desejadas
-
-# 3. Inicie todos os containers (Redis, Backend API, Worker e Frontend Web)
+cp .env.example .env   # preencha DATABASE_URL e os segredos
 docker compose up -d
 ```
 
-Após a inicialização:
-- 🌐 **Frontend SPA (Painel do Usuário):** [http://localhost:3000](http://localhost:3000)
-- 📡 **Backend API REST:** [http://localhost:3333/api/v1](http://localhost:3333/api/v1)
-- 🩺 **Healthcheck da API:** [http://localhost:3333/health](http://localhost:3333/health)
-- 📊 **Telemetria do Worker:** [http://localhost:3001/metrics](http://localhost:3001/metrics)
+| Serviço | Endereço |
+| :--- | :--- |
+| Painel web | http://localhost:3000 |
+| API REST | http://localhost:3333/api/v1 |
+| Healthcheck da API | http://localhost:3333/health |
+| Health e métricas do worker | http://localhost:3001/health · http://localhost:3001/metrics |
 
----
+### Desenvolvimento local (sem containers)
 
-### 3. Execução em Ambiente de Desenvolvimento Local
-
-Para desenvolver sem contêineres:
-
-#### Backend:
 ```bash
-cd dashboard
-npm install
-npx prisma generate
-npm run dev
-```
-
-#### Worker:
-```bash
-cd dashboard
-npm run dev:worker
-```
-
-#### Frontend Web:
-```bash
-cd dashboard-web
-npm install
-npm run dev
+npm install                 # instala os workspaces dashboard e dashboard-web
+npm run prisma:generate
+npm run dev                 # API + frontend
+npm --prefix dashboard run dev:worker   # worker em outro terminal
 ```
 
 ---
 
-## 🧪 Suíte de Testes Automatizados
+## 🧪 Qualidade
 
-O repositório adota rigorosos testes unitários, de integração, resiliência e avaliação contínua de RAG com [Vitest](https://vitest.dev/):
+A pipeline do GitHub Actions roda os mesmos gates que devem passar localmente antes de cada PR:
 
 ```bash
-# Executa todos os testes do backend (120 testes em 16 arquivos)
-npm --prefix dashboard test
-
-# Executa todos os testes do frontend (11 testes em 4 arquivos)
-npm --prefix dashboard-web test
+npm run typecheck   # tsc no backend e no frontend
+npm test            # Vitest: mais de 440 testes (backend + frontend)
+npm run build
 ```
 
-### Categorias de Testes Cobertas:
-- 🛡️ **Segurança & Multi-Tenant:** Isolamento entre clientes, proteção anti-SSRF com IPv6, rate limiting e sanitização XSS.
-- 🔬 **Avaliação Contínua de RAG (Golden Set):** Dataset sintético rotulado com vereditos esperados confrontados contra a Resolução CFM nº 2.336/2023 e LGPD.
-- 🐳 **Integridade Docker:** Teste de conformidade de infraestrutura para impedir quebras de inicialização no Compose.
-- ⚡ **Resiliência Operacional:** Circuit Breakers, Bulkheads e Graceful Shutdown.
+Áreas cobertas pelos testes:
+- 🛡️ **Segurança e multi-tenant:** isolamento entre clínicas, anti-SSRF, rate limiting, tokens e criptografia.
+- 🔬 **Qualidade do RAG:** golden set rotulado contra a Resolução CFM nº 2.336/2023 e a LGPD.
+- 🤖 **Guardrails de IA:** evidências forjadas, normas inexistentes e contrato estruturado.
+- ⚡ **Resiliência:** circuit breaker, bulkhead, locks distribuídos e graceful shutdown.
+- 🐳 **Infraestrutura:** integridade do Docker Compose e do script de release.
+
+---
+
+## 🔁 Entrega e Operação
+
+- Cada push na `main` gera imagens com tag imutável `sha-<commit>` no GHCR, e só essa tag vai para a EC2.
+- O deploy valida o health da API e do worker antes de concluir.
+- Rollback manual para qualquer versão anterior em **Actions → ConformIA Manual Version Rollback**.
+- Durante a homologação, o job de staging e o auto-rollback estão desativados (veja [issue #99](https://github.com/Conform-AI-health/conform-ai-health/issues/99)).
+
+Detalhes em [`docs/INFRASTRUCTURE_HA_AND_OBSERVABILITY.md`](docs/INFRASTRUCTURE_HA_AND_OBSERVABILITY.md).
+
+---
+
+## 📂 Estrutura do Repositório
+
+| Caminho | Conteúdo |
+| :--- | :--- |
+| `dashboard/` | API, worker, Prisma e testes do backend |
+| `dashboard-web/` | Frontend React e configuração do Nginx |
+| `docs/` | Arquitetura, benchmark, segurança e infraestrutura |
+| `scripts/` | Scripts operacionais de deploy e limpeza da EC2 |
+| `tools/github/` | Automações de board e issues usadas no desenvolvimento |
+| `.github/workflows/` | CI/CD e rollback |
 
 ---
 
 ## 📄 Licença e Aviso Legal
 
-Distribuído sob os termos da **Licença MIT** (veja o arquivo [LICENSE](LICENSE)).
+Distribuído sob a **Licença MIT** (veja [LICENSE](LICENSE)).
 
-> **Aviso Deontológico e Regulatório:**  
-> O Conform.ai é uma ferramenta de tecnologia de apoio à conformidade preventiva. Seu uso **não substitui** o julgamento clínico, a responsabilidade ético-profissional do médico responsável técnico (CRM), a revisão humana obrigatória (Resoluções CFM nº 2.454/2026 e 2.336/2023) nem a assessoria jurídica especializada em Direito Médico.
+> **Aviso deontológico e regulatório:** o Conform.ai apoia a conformidade preventiva. Ele **não substitui** o julgamento clínico, a responsabilidade ético-profissional do médico responsável técnico (CRM), a revisão humana obrigatória (Resoluções CFM nº 2.454/2026 e 2.336/2023) nem a assessoria jurídica em Direito Médico.
 
-Para reportar vulnerabilidades de segurança, consulte nossa [Política de Segurança (SECURITY.md)](SECURITY.md).
+Para reportar vulnerabilidades, consulte a [Política de Segurança](SECURITY.md).

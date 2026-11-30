@@ -1,0 +1,13 @@
+# Amostra pública usada no benchmark de redução de tokens.
+# Formato: <categoria>|<url>. Linhas iniciadas com # são ignoradas.
+Hospital/Clínica|https://hospitalsiriolibanes.org.br/
+Hospital/Clínica|https://www.rededorsaoluiz.com.br/
+Hospital/Clínica|https://www.hcor.com.br/
+# SPA renderizada no navegador: o Cheerio recebe só o shell (~5 tokens). Use o modo Puppeteer para medir.
+# Hospital/Clínica|https://www.hospitalmoinhos.org.br/
+Hospital/Clínica|https://www.beneficenciaportuguesa.com.br/
+Laboratório/Diagnóstico|https://www.fleury.com.br/
+Laboratório/Diagnóstico|https://www.dasa.com.br/
+Portal regulatório|https://portal.cfm.org.br/
+Portal regulatório|https://www.gov.br/anvisa/pt-br
+Norma (HTML)|https://www.planalto.gov.br/ccivil_03/_ato2015-2018/2018/lei/l13709.htm

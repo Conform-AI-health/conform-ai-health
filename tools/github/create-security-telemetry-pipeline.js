@@ -44,27 +44,23 @@ const statusFieldId = "PVTSSF_lADOFOE58c4BqQlUzhoof5Q";
 const backlogOptionId = "f75ad846";
 
 const task = {
-  title: "[TASK] Guardrails Anti-Alucinação para Integrações de IA (Validação Normativa, Fática e Grounding)",
-  body: `## 📋 Estágio 1: Product Owner Regulatória (@compliance-specialist)
-**Como:** Auditor Deontológico em Saúde e Responsável Técnico Regulatório  
-**Quero:** Um sistema robusto de Guardrails Anti-Alucinação pré e pós-inferência da IA  
-**Para:** Garantir que o modelo de linguagem JAMAIS invente resoluções fictícias, não cite artigos inexistentes ou revogados, e não aponte infrações deontológicas sem comprovação fática estrita no conteúdo auditado, assegurando segurança jurídica e fidelidade às resoluções do CFM (ex: 2.336/2023) e LGPD.
+  title: "[EPIC] Blindagem Docker, Contrato Estruturado de IA, Telemetria Avançada & Estrutura .agents",
+  body: `## 📋 Estágio 1: Product Owner Regulatória & Arquitetura (@compliance-specialist)
+**Como:** DPO, Arquiteto de Software e Auditor Regulatório em Saúde  
+**Quero:**
+1. Auditoria e blindagem de segurança no \`docker-compose.yml\` (remover fallbacks de segredos em plaintext, isolar portas, restringir privilégios e adicionar healthchecks/limites de recursos);
+2. Novo contrato de saída estruturado na integração com a IA com campos de \`audit_id\`, \`risk_level\`, \`confidence\`, \`findings\` e \`requires_human_review\`;
+3. Telemetria avançada de IA e observabilidade completa (latência de inferência, tokens entrada/saída, custo em USD/BRL por auditoria, taxa de respostas sem evidências, taxa de citações inválidas, divergência humano vs IA, falhas por modelo e histórico de prompts/versões);
+4. Reestruturação do repositório de agentes em \`.agents/agents/\` e \`.agents/skills/\` conforme a taxonomia corporativa solicitada.  
+**Para:** Garantir máxima segurança de infraestrutura (OWASP/LGPD), precisão cirúrgica sem dependência de texto livre do LLM em conformidade com as resoluções do CFM (ex: 2.336/2023) e rastreabilidade total do ciclo de vida dos modelos.
 
 ### Critérios de Aceite
-- [ ] **Pre-Execution Guardrails:**
-  - Sanitização de inputs contra injeção de prompt e delimitadores maliciosos.
-  - Injeção obrigatória de diretrizes rígidas de ancoragem (Grounding Rules) no prompt do sistema e do usuário.
-- [ ] **Post-Execution Guardrails (Auditoria em Tempo de Execução):**
-  - **Normative Grounding:** Validação cruzada de cada infração apontada contra o rol oficial de normas ativas carregadas no contexto. Normas inexistentes, adulteradas ou marcadas como REVOGADO são interceptadas e expurgadas.
-  - **Factuality Verification:** Verificação fática se o trecho citado (\`detectedText\`) de fato existe ou possui correlação fidedigna com o conteúdo auditado. Citações forjadas são sinalizadas como alucinação fática.
-  - **Score & Verdict Consistency:** Recálculo e ajuste matemático determinístico da nota e veredito para impedir discrepâncias ilógicas causadas por alucinação.
-  - **Hallucination Risk & Grounding Score:** Cálculo do score de ancoragem (\`groundingScore\` 0-100) e índice de risco de alucinação (\`hallucinationRisk\`: NONE, LOW, MEDIUM, HIGH).
-- [ ] **Observabilidade & Telemetria:**
-  - Registro de auditoria operacional no \`system_logs\` toda vez que uma alucinação for interceptada e tratada.
-  - Retorno das métricas de guardrails no payload do laudo e visualização no painel/telemetria.
-- [ ] **Testes & QA:**
-  - Testes unitários cobrindo detecção de normas inventadas, evidências forjadas, injeção de prompt e expurgo de alucinações (100% verde).
-  - Builds frontend e backend sem erros.
+- [ ] **Atividade 1 (Segurança Docker):** Remoção de segredos hardcoded, bloqueio de portas expostas do Redis no host, healthcheck em todas as etapas, limites de memória/CPU e segurança de privilégios.
+- [ ] **Atividade 2 (Contrato Estruturado):** Implementação e validação Zod do contrato com \`audit_id\`, \`risk_level\`, \`confidence\`, \`findings\` com \`source_version\` e \`requires_human_review\`.
+- [ ] **Atividade 3 (Telemetria Avançada):** Endpoint e UI de observabilidade com latência, custo em USD/BRL, taxas de alucinação de evidência e citação, divergência humano/IA, falhas por modelo e versionamento de prompts.
+- [ ] **Atividade 4 (Estrutura .agents):** Criação dos agentes (\`architect.md\`, \`backend-specialist.md\`, etc.) e skills (\`rag-engineering\`, \`prompt-engineering\`, etc.).
+- [ ] Suíte de testes automatizados com 100% de aprovação.
+- [ ] Compilação de frontend e backend com 0 erros.
 `
 };
 
@@ -127,8 +123,8 @@ async function main() {
     itemId,
     title: task.title
   };
-  fs.writeFileSync(path.join(__dirname, 'current-guardrails-item.json'), JSON.stringify(currentItemData, null, 2));
-  console.log(`💾 Item salvo em scripts/current-guardrails-item.json`);
+  fs.writeFileSync(path.join(__dirname, 'current-security-telemetry-item.json'), JSON.stringify(currentItemData, null, 2));
+  console.log(`💾 Item salvo em tools/github/current-security-telemetry-item.json`);
 }
 
 main().catch(err => {
