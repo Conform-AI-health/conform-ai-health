@@ -22,11 +22,11 @@ Hoje essa checagem é manual, cara e pontual. O **Conform.ai** faz a auditoria d
 
 ## ✅ O que a plataforma faz
 
-1. **Coleta o conteúdo** do site da clínica (inclusive áreas com login) via Cheerio, Puppeteer ou Firecrawl, e converte em Markdown limpo.
-2. **Busca as normas aplicáveis** no catálogo normativo com RAG (Atlas `$vectorSearch`, com fallback local), descartando normas revogadas.
-3. **Audita com IA** (Gemini, Ollama local ou motor heurístico), com guardrails que rejeitam qualquer infração sem citação de norma e artigo (`normCode` + `normArticle`) e sem evidência textual.
-4. **Gera o laudo** com veredito, severidade e evidências. O auditor aprova, rejeita ou pede ajustes; só o laudo aprovado é enviado à clínica.
-5. **Monitora a operação** em tempo real: telemetria por SSE, custos e tokens economizados por laudo.
+1. **Coleta multipágina autenticada** do portal ou site da clínica (login automático, termos de ciência e registros de tabelas) via Puppeteer, Cheerio ou Firecrawl sobre proxy anti-SSRF, convertendo cada tela em Markdown limpo com auto-tagging regulatório individual.
+2. **Busca as normas aplicáveis por página** no catálogo normativo com RAG híbrido (Atlas `$vectorSearch` + fallback local), descartando incondicionalmente normas revogadas.
+3. **Audita com IA** (Gemini, Ollama local ou motor heurístico), com guardrails que rejeitam qualquer infração sem citação de norma e artigo (`normCode` + `normArticle`) e sem evidência textual literal.
+4. **Gera o laudo estruturado** com veredito, severidade, evidências e Sumário Executivo de um parágrafo por página sem repetições. O auditor humano aprova, rejeita ou pede ajustes (HITL); só o laudo aprovado é enviado à clínica.
+5. **Monitora a operação** em tempo real: telemetria por SSE, mapa de telas raspadas, custos e tokens economizados por laudo.
 
 ## 🖥️ Demonstração
 
@@ -73,63 +73,129 @@ Exemplo real em homologação: o Conform.ai audita o portal da startup **AuditIA
 
 ## 🏗️ Arquitetura
 
+A plataforma é dividida em planos independentes de **apresentação**, **API síncrona de governança**, **processamento assíncrono em workers**, **busca vetorial normativa (RAG)** e **inferência multi-provider com guardrails**, conectados por **MongoDB Atlas** e **Redis 7 (`noeviction`)** com rastreabilidade ponta a ponta via **OpenTelemetry (W3C Trace Context)**.
+
+### 1. Topologia de Componentes e Serviços
+
 ```mermaid
 flowchart TD
-    User["Auditor / Admin / Clínica"] --> Nginx
+    Users["Auditores / Admins / Clínicas"] --> Nginx
 
-    subgraph Frontend["Frontend (porta 3000)"]
-        Nginx["Nginx (proxy /api + SSE)"]
-        UI["React 18 + Vite + Tailwind"]
-        Nginx --> UI
+    subgraph Web["Camada Web (conformia-web · porta 3000)"]
+        Nginx["Nginx Reverse Proxy (/api + SSE)"]
+        SPA["SPA React 18 + Vite + Tailwind (RBAC)"]
+        Nginx --> SPA
     end
 
-    subgraph API["API REST (porta 3333)"]
-        Express["Express + Zod + JWT/RBAC"]
-        SSE["Telemetria em tempo real (SSE)"]
-        Express --> SSE
+    subgraph APILayer["API de Governança (conformia-api · porta 3333)"]
+        REST["Express + Zod + JWT Rotativo + Multi-Tenant"]
+        Review["Homologação HITL & Exportação de Laudos"]
+        SSE["Servidor de Telemetria em Tempo Real (SSE)"]
+        REST --> Review
+        REST --> SSE
     end
 
-    subgraph Worker["Worker BullMQ (porta 3001)"]
-        Scraper["Scraper (Cheerio / Puppeteer / Firecrawl)"]
-        RAG["RAG normativo"]
-        Guardrails["Guardrails anti-alucinação"]
-        Scraper --> RAG --> Guardrails
+    subgraph WorkerLayer["Workers Assíncronos (conformia-worker · porta 3001)"]
+        Probes["Probes HTTP (/live, /ready, /health, /metrics)"]
+        AuditW["Worker auditQueue (Serialização por Alvo + Scheduler Cron)"]
+        CrawlW["Worker normCrawlQueue (Ingestão Oficial CFM/ANS/ANVISA/LGPD)"]
+        Proxy["safeScrapingProxy (Anti-SSRF & Anti-DNS Rebinding)"]
+        Scraper["Scraper Multipágina (Puppeteer Auth / Cheerio / Firecrawl)"]
+        Tagger["Auto-Tagging Regulatório & Hash SHA-256 por Página"]
+        RAG["NormsResolver (RAG por Página + Filtro de Revogações)"]
+        Guard["AIGuardrails + Contrato Estruturado + Sumário por Página"]
+
+        AuditW --> Scraper
+        Scraper --> Proxy
+        Scraper --> Tagger --> RAG --> Guard
     end
 
-    subgraph Data["Dados"]
-        Mongo[("MongoDB Atlas<br/>Prisma + $vectorSearch")]
-        Redis[("Redis 7<br/>filas, locks, rate limit,<br/>circuit breaker, Pub/Sub")]
+    subgraph AIProviders[" Abstração de IA Multi-Provider (Strategy + Circuit Breaker + Bulkhead)"]
+        Gemini["1. Google Gemini (Primário)"]
+        Ollama["2. Ollama Local (Secundário)"]
+        Heuristic["3. Motor Heurístico Offline (Contingência)"]
+        Gemini -. "fallback" .-> Ollama -. "fallback" .-> Heuristic
     end
 
-    subgraph AI["IA multi-provider"]
-        Gemini["Google Gemini"]
-        Ollama["Ollama (local)"]
-        Heuristic["Motor heurístico"]
+    subgraph DataLayer["Persistência & Mensageria"]
+        Mongo[("MongoDB Atlas (Prisma ORM + $vectorSearch 768d)")]
+        Redis[("Redis 7 noeviction (BullMQ, Cache IA, Locks, Rate Limit, Pub/Sub)")]
     end
 
-    Nginx -->|/api/v1| Express
-    Express --> Mongo
-    Express --> Redis
-    Worker --> Redis
-    Worker --> Mongo
-    Guardrails --> AI
-    Worker -. "PUBLISH telemetry:events" .-> Redis
-    Redis -. SUBSCRIBE .-> SSE
+    Nginx -->|"/api/v1"| REST
+    REST --> Mongo
+    REST --> Redis
+    Review -->|"Apenas se APPROVED"| Email["Resend API (E-mail Oficial)"]
+    AuditW <--> Redis
+    CrawlW <--> Redis
+    CrawlW --> Mongo
+    RAG <--> Mongo
+    Guard --> Gemini
+    Guard --> Mongo
+    AuditW -. "PUBLISH telemetry:events" .-> Redis
+    CrawlW -. "PUBLISH telemetry:events" .-> Redis
+    Redis -. "SUBSCRIBE" .-> SSE
 ```
 
-Fluxo completo da aplicação: [`docs/conformia-application-flow.svg`](docs/conformia-application-flow.svg).
+Diagrama vetorial detalhado: [`docs/conformia-application-flow.svg`](docs/conformia-application-flow.svg).
 
-| Camada | Tecnologias e decisões |
+---
+
+### 2. Pipeline Ponta a Ponta de Auditoria Multipágina & Revisão Humana (HITL)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Auditor as Auditor / Cron
+    participant API as conformia-api
+    participant Redis as Redis 7 (BullMQ)
+    participant Worker as conformia-worker
+    participant Proxy as safeScrapingProxy + Scraper
+    participant RAG as NormsResolver (MongoDB RAG)
+    participant AI as AIProvider + AIGuardrails
+    actor Clinica as Clínica (Portal / E-mail)
+
+    Auditor->>API: Dispara auditoria (manual ou agendamento cron)
+    API->>Redis: Enfileira job com traceparent W3C (auditQueue)
+    Redis->>Worker: Consome job (lockDuration + serialização por módulo)
+    Worker->>Proxy: Login autorizado (AES-256-GCM), aceite de termos e clique em tabelas
+    Proxy-->>Worker: Unidades por página (Markdown limpo + SHA-256 + Auto-Tagging individual)
+
+    loop Para cada página única raspada
+        Worker->>RAG: Busca híbrida ($vectorSearch + léxica) filtrando apenas normas VIGENTES
+        RAG-->>Worker: Chunks atômicos aplicáveis às tags da página
+        Worker->>AI: Reconcilia página (Cache SHA-256 -> Gemini/Ollama/Heurística)
+        AI-->>Worker: Expurga alucinações sem evidência literal ou artigo válido (AIGuardrails)
+    end
+
+    Worker->>API: Persiste StructuredAuditContract + Sumário Executivo (1 parágrafo/página) em PENDING_REVIEW
+    Auditor->>API: Revisa evidências no Cockpit (Aprovar / Solicitar Ajustes / Rejeitar)
+    API->>Clinica: Libera laudo homologado no Portal Multi-Tenant e envia notificação oficial
+```
+
+---
+
+### 3. Ingestão Contínua do Catálogo Normativo (`normCrawlQueue`)
+
+O motor `LegalNormCrawlerService` mantém a base regulatória desacoplada do código-fonte e livre de contaminação por páginas de clientes:
+1. **Coleta recursiva controlada** em domínios oficiais permitidos (`cfm.org.br`, `ans.gov.br`, `anvisa.gov.br`, `planalto.gov.br`, repositórios normativos oficiais), com descarte de assets estáticos e validação anti-SSRF.
+2. **Extração multimodal** de HTML, Markdown, DOCX e PDFs (camada de texto nativo ou detecção de OCR com limpeza de cabeçalhos/rodapés repetidos) + higienização de codificação (`TextEncodingSanitizer`).
+3. **Classificação em 2 camadas** (heurística jurídica + LLM para casos ambíguos) e **verificação estrita de vigência**, impedindo que normas revogadas (ex.: Resolução CFM nº 1.974/2011) entrem em decisões ativas.
+4. **Chunking jurídico atômico** preservando a hierarquia normativa (`Capítulo > Seção > Artigo > Parágrafo > Inciso`), assinatura criptográfica `SHA-256` e indexação vetorial de `768` dimensões em `norms` e `norms_chunk`.
+
+---
+
+### 4. Pilares de Governança Arquitetural & Isolamento de Dados
+
+| Pilar / Camada | Implementação e Garantias Arquiteturais |
 | :--- | :--- |
-| **Backend** | Node.js 20, Express, TypeScript, Zod, Prisma, camada de repositórios e services |
-| **Filas** | BullMQ + Redis 7 (`noeviction`), agendador único, crawl com estado persistido |
-| **IA** | Gemini, Ollama e heurística, com troca dinâmica; contrato de saída estruturado e guardrails de citação |
-| **RAG** | Chunking semântico, embeddings, Atlas `$vectorSearch` com fallback local, filtro de normas revogadas |
-| **Resiliência** | Circuit breaker, bulkhead e rate limit compartilhados via Redis, com fallback em memória |
-| **Segurança** | Isolamento multi-tenant, anti-SSRF (DNS rebinding, IPv6), refresh token com hash, segredos criptografados |
-| **Observabilidade** | Logs estruturados com `pino` (dados sensíveis mascarados), tracing OpenTelemetry (HTTP → fila → worker), telemetria por SSE |
-| **Frontend** | React 18, Vite, Tailwind, RBAC na interface |
-| **Entrega** | Docker Compose, GitHub Actions, imagens no GHCR com tag imutável `sha-<commit>`, deploy em AWS EC2 |
+| **1. Desacoplamento de IA** | Interface `IAIProvider` + `AIProviderFactory` com *hot-swapping* em runtime e cascata automática em 3 níveis (`Gemini` → `Ollama` → `HeuristicProvider` 100% offline). |
+| **2. Resiliência Distribuída** | `CircuitBreaker` e `Bulkhead` coordenados via Redis (com fallback local), Redis configurado obrigatoriamente com `maxmemory-policy noeviction` e *graceful shutdown* (`SIGTERM`/`SIGINT`). |
+| **3. Contratos & Sumário Executivo** | Validação estrita com Zod (`StructuredAuditContract`), deduplicação semântica de abas/disclaimers (`ExecutiveSummaryFormatter` com um parágrafo por página) e `requires_human_review`. |
+| **4. RAG & Guardrails Anti-Alucinação** | Busca vetorial por página no MongoDB Atlas (`$vectorSearch` + fallback local), bloqueio de normas revogadas e `AIGuardrails` que expurga achados sem citação válida (`normCode` + `normArticle`) ou sem evidência literal na página. |
+| **5. Segurança & Multi-Tenancy** | Isolamento estrito por `clientId` (`Role.CLIENT` nunca acessa outros inquilinos), credenciais de scraping cifradas com `AES-256-GCM`, refresh tokens com hash, proteção anti-SSRF/DNS Rebinding (`safeScrapingProxy`) e containers sem privilégios root (`no-new-privileges:true`). |
+| **6. Observabilidade Ponta a Ponta** | Logs JSON estruturados com `pino` e mascaramento LGPD, propagação OpenTelemetry W3C (`HTTP → BullMQ → Worker`), probes dedicadas (`/live`, `/ready`, `/health`, `/metrics`) e streaming SSE de navegação/auditoria em tempo real. |
+| **7. Segregação de Coleções** | Repositório normativo público (`norms`, `norms_chunk`) fisicamente isolado dos ativos raspados de clientes (`client_scraped_data`, `module_scrape_data`) e dos laudos auditáveis (`audit_reports`, `violations`, `system_logs`). |
 
 ---
 
