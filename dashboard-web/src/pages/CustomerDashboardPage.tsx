@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { api } from '../services/api';
 import { safeHttpUrl } from '../utils/urlSecurity';
-import { formatClientAuditSummary } from '../utils/summarySanitizer';
+import { formatClientAuditSummary, splitExecutiveSummaryParagraphs } from '../utils/summarySanitizer';
 import { InfoTooltip } from '../components/Tooltip';
 import { METRIC_GLOSSARY } from '../utils/metricGlossary';
 
@@ -349,10 +349,29 @@ export const CustomerDashboardPage: React.FC = () => {
 
         {selectedReport ? (
           <div className="space-y-6">
-            {/* Resumo do laudo */}
+            {/* Sumário Executivo do laudo (1 parágrafo por página) */}
             <div className="p-4 bg-slate-900/80 border border-slate-800 rounded-xl text-xs text-slate-300 leading-relaxed">
-              <span className="font-semibold text-white block mb-1">Síntese do Auditor IA:</span>
-              {formatClientAuditSummary(selectedReport.summary)}
+              <span className="font-semibold text-white block mb-2">Sumário Executivo:</span>
+              <div className="space-y-2.5">
+                {splitExecutiveSummaryParagraphs(
+                  formatClientAuditSummary(selectedReport.summary),
+                  'Laudo preliminar de conformidade deontológica emitido pela auditoria preventiva.'
+                ).map((paragraph, pIdx) => {
+                  const pageMatch = paragraph.match(/^(Página\s+\d+\s+—[^:]+:)\s*([\s\S]*)$/);
+                  return (
+                    <p key={pIdx} className="leading-relaxed text-slate-300">
+                      {pageMatch ? (
+                        <>
+                          <strong className="text-slate-100 font-semibold">{pageMatch[1]}</strong>{' '}
+                          {pageMatch[2]}
+                        </>
+                      ) : (
+                        paragraph
+                      )}
+                    </p>
+                  );
+                })}
+              </div>
             </div>
 
             {/* Lista de Violações */}

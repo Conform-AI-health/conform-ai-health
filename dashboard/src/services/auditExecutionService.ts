@@ -4,6 +4,10 @@ import { FirecrawlService } from './firecrawlService.js';
 import { ReconciliationEngine } from './reconciliationEngine.js';
 import { NormsResolver } from './normsResolver.js';
 import { AIStructuredContractAdapter } from '../shared/aiStructuredContract.js';
+import {
+  buildMultiPageExecutiveSummary,
+  deduplicateSinglePageSummary,
+} from '../shared/executiveSummaryFormatter.js';
 import { ExtractionMode } from '@prisma/client';
 import { ScraperService, ScrapeResult } from './scraperService.js';
 import { decryptSecret, isMaskedSecret } from '../shared/encryption.js';
@@ -521,6 +525,7 @@ export class AuditExecutionService {
               };
 
         const singleOut = reconMeta.output;
+        singleOut.summary = deduplicateSinglePageSummary(singleOut.summary);
         perPageAuditsTelemetry = [
           {
             step: uniquePagesToAudit[0]?.step || 1,
@@ -780,12 +785,21 @@ export class AuditExecutionService {
           completionTokens: meta.output.completionTokens,
         }));
 
-        const perPageSummaryLines = pageReconciliations.map(
-          ({ page, meta }) =>
-            `[Página #${page.step} — ${page.title} (${page.url}) | Tags: ${page.detectedTags.join(', ')} | ${meta.output.verdict} (${meta.output.score}/100)]: ${meta.output.summary}`
+        const aggregatedSummary = buildMultiPageExecutiveSummary(
+          pageReconciliations.map(({ page, meta }) => ({
+            step: page.step,
+            url: page.url,
+            title: page.title,
+            verdict: meta.output.verdict,
+            score: meta.output.score,
+            summary: meta.output.summary,
+            violationsCount: meta.output.violations.length,
+            violationSignatures: meta.output.violations.map(
+              (v) => `${v.normCode}::${v.normArticle}::${v.severity}`
+            ),
+          })),
+          effectiveTargetUrl
         );
-
-        const aggregatedSummary = `Auditoria deontológica multipágina concluída em ${pageReconciliations.length} tela(s) única(s) (${pageTagBreakdown.length} rota(s) navegada(s)): ${perPageSummaryLines.join(' || ')}`;
 
         reconMeta = {
           output: {

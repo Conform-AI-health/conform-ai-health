@@ -21,6 +21,7 @@ import { Pagination } from '../components/Pagination';
 import { useToast } from '../context/ToastContext';
 import { InfoTooltip } from '../components/Tooltip';
 import { METRIC_GLOSSARY } from '../utils/metricGlossary';
+import { splitExecutiveSummaryParagraphs } from '../utils/summarySanitizer';
 
 export const ReportsPage: React.FC = () => {
   const toast = useToast();
@@ -395,12 +396,31 @@ export const ReportsPage: React.FC = () => {
                 </div>
               </div>
 
-              {/* Resumo da IA */}
+              {/* Sumário Executivo da IA (1 parágrafo por página auditada) */}
               <div className="p-4 bg-slate-900 rounded-xl border border-slate-800">
-                <span className="text-xs font-bold text-slate-300 block mb-1">
-                  Parecer Deontológico Sintético:
+                <span className="text-xs font-bold text-slate-200 block mb-2">
+                  Sumário Executivo:
                 </span>
-                <p className="text-xs text-slate-300 leading-relaxed">{selectedReport.summary || 'Resumo executivo não registrado.'}</p>
+                <div className="space-y-2.5">
+                  {splitExecutiveSummaryParagraphs(
+                    selectedReport.summary,
+                    'Resumo executivo não registrado.'
+                  ).map((paragraph, pIdx) => {
+                    const pageMatch = paragraph.match(/^(Página\s+\d+\s+—[^:]+:)\s*([\s\S]*)$/);
+                    return (
+                      <p key={pIdx} className="text-xs text-slate-300 leading-relaxed">
+                        {pageMatch ? (
+                          <>
+                            <strong className="text-slate-100 font-semibold">{pageMatch[1]}</strong>{' '}
+                            {pageMatch[2]}
+                          </>
+                        ) : (
+                          paragraph
+                        )}
+                      </p>
+                    );
+                  })}
+                </div>
               </div>
 
               {/* Violações */}

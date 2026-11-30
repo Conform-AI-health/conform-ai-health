@@ -67,7 +67,7 @@ Retorne APENAS um JSON válido no formato:
 {
   "verdict": "CONFORME" | "PARCIALMENTE_CONFORME" | "NAO_CONFORME" | "INCONCLUSIVO",
   "score": number (0 a 100),
-  "summary": string,
+  "summary": string (síntese direta desta página em 1 a 2 frases objetivas, sem preâmbulos genéricos repetitivos nem normas não relacionadas),
   "violations": [
     {
       "normArticle": string,

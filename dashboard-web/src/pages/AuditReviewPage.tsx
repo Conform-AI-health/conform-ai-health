@@ -33,6 +33,7 @@ import {
 import { api } from '../services/api';
 import { Pagination } from '../components/Pagination';
 import { useToast } from '../context/ToastContext';
+import { splitExecutiveSummaryParagraphs } from '../utils/summarySanitizer';
 import { InfoTooltip } from '../components/Tooltip';
 import { METRIC_GLOSSARY } from '../utils/metricGlossary';
 
@@ -920,15 +921,32 @@ export const AuditReviewPage: React.FC = () => {
                     {/* Corpo Expansível */}
                     {isExpanded && (
                       <div className="p-5 space-y-6">
-                        {/* Resumo da IA */}
-                        <div className="p-4 rounded-xl bg-slate-900/60 border border-slate-800 text-xs text-slate-300 space-y-1.5">
+                        {/* Sumário Executivo da IA (1 parágrafo por página) */}
+                        <div className="p-4 rounded-xl bg-slate-900/60 border border-slate-800 text-xs text-slate-300 space-y-2">
                           <div className="flex items-center gap-2 font-bold text-slate-200">
                             <FileText className="w-4 h-4 text-cyan-400" />
-                            <span>Parecer Preliminar Gerado pela IA</span>
+                            <span>Sumário Executivo do Laudo</span>
                           </div>
-                          <p className="leading-relaxed text-slate-300">
-                            {report.summary || 'Sem resumo executivo disponível.'}
-                          </p>
+                          <div className="space-y-2.5">
+                            {splitExecutiveSummaryParagraphs(
+                              report.summary,
+                              'Sem resumo executivo disponível.'
+                            ).map((paragraph, pIdx) => {
+                              const pageMatch = paragraph.match(/^(Página\s+\d+\s+—[^:]+:)\s*([\s\S]*)$/);
+                              return (
+                                <p key={pIdx} className="leading-relaxed text-slate-300">
+                                  {pageMatch ? (
+                                    <>
+                                      <strong className="text-slate-100 font-semibold">{pageMatch[1]}</strong>{' '}
+                                      {pageMatch[2]}
+                                    </>
+                                  ) : (
+                                    paragraph
+                                  )}
+                                </p>
+                              );
+                            })}
+                          </div>
                         </div>
 
                         {/* Violações Detectadas */}
@@ -1227,15 +1245,32 @@ export const AuditReviewPage: React.FC = () => {
                           </div>
                         )}
 
-                        {/* Resumo da IA */}
-                        <div className="p-4 rounded-xl bg-slate-900/60 border border-slate-800 text-xs text-slate-300 space-y-1.5">
+                        {/* Sumário Executivo da IA (1 parágrafo por página) */}
+                        <div className="p-4 rounded-xl bg-slate-900/60 border border-slate-800 text-xs text-slate-300 space-y-2">
                           <div className="flex items-center gap-2 font-bold text-slate-200">
                             <FileText className="w-4 h-4 text-cyan-400" />
-                            <span>Resumo Executivo do Laudo</span>
+                            <span>Sumário Executivo do Laudo</span>
                           </div>
-                          <p className="leading-relaxed text-slate-300">
-                            {report.summary || 'Sem resumo executivo disponível.'}
-                          </p>
+                          <div className="space-y-2.5">
+                            {splitExecutiveSummaryParagraphs(
+                              report.summary,
+                              'Sem resumo executivo disponível.'
+                            ).map((paragraph, pIdx) => {
+                              const pageMatch = paragraph.match(/^(Página\s+\d+\s+—[^:]+:)\s*([\s\S]*)$/);
+                              return (
+                                <p key={pIdx} className="leading-relaxed text-slate-300">
+                                  {pageMatch ? (
+                                    <>
+                                      <strong className="text-slate-100 font-semibold">{pageMatch[1]}</strong>{' '}
+                                      {pageMatch[2]}
+                                    </>
+                                  ) : (
+                                    paragraph
+                                  )}
+                                </p>
+                              );
+                            })}
+                          </div>
                         </div>
 
                         {/* Violações e Achados */}

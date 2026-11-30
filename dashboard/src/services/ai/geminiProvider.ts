@@ -90,7 +90,7 @@ Retorne o resultado estritamente em formato JSON estruturado conforme o seguinte
 {
   "verdict": "CONFORME" | "PARCIALMENTE_CONFORME" | "NAO_CONFORME",
   "score": número de 0 a 100,
-  "summary": "Síntese diagnóstica da auditoria",
+  "summary": "Síntese diagnóstica direta desta página em 1 a 2 frases objetivas, descrevendo especificamente a finalidade concreta da tela e seus achados reais, sem preâmbulos genéricos ('O conteúdo auditado refere-se a...') e sem listar normas não relacionadas",
   "violations": [
     {
       "normArticle": "Artigo específico infringido",
