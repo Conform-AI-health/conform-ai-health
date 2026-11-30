@@ -28,6 +28,32 @@ Hoje essa checagem é manual, cara e pontual. O **Conform.ai** faz a auditoria d
 4. **Gera o laudo** com veredito, severidade e evidências. O auditor aprova, rejeita ou pede ajustes; só o laudo aprovado é enviado à clínica.
 5. **Monitora a operação** em tempo real: telemetria por SSE, custos e tokens economizados por laudo.
 
+## 🖥️ Demonstração
+
+Exemplo real em homologação: o Conform.ai audita o portal da startup **AuditIA**, inclusive a área com login.
+
+**Site auditado (AuditIA)**
+
+| Página inicial | Login (área autenticada) |
+| :---: | :---: |
+| ![Página inicial da AuditIA](docs/screenshots/01-landing.png) | ![Tela de login da AuditIA](docs/screenshots/02-login.png) |
+
+**1. Configuração e disparo:** módulo de auditoria com URL alvo, credenciais da área logada, clínica vinculada, modo de extração e motor de IA.
+
+![Cockpit de auditoria](docs/screenshots/03-cockpit-auditoria.png)
+
+**2. Histórico de laudos:** veredito, pontuação e tokens economizados por varredura.
+
+![Lista de laudos](docs/screenshots/06-laudos-lista.png)
+
+**3. Laudo:** análise por página com as normas citadas (Pareceres CFM, Resolução CFM nº 2.336/2023, DUT ANS) e exportação em Markdown.
+
+![Detalhe do laudo](docs/screenshots/04-laudo-detalhe.png)
+
+**4. Logs e telemetria:** eventos estruturados com `traceId` e versão da aplicação, grounding, tokens, latência e custo por auditoria. O laudo fica em `PENDING_REVIEW` até a revisão humana.
+
+![Logs e telemetria](docs/screenshots/05-logs-telemetria.png)
+
 ---
 
 ## 🏛️ Normas Cobertas
