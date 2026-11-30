@@ -102,6 +102,7 @@ async function main() {
 
   const { ScraperService } = await import('../services/scraperService.js');
   const { safeHttpGet, DEFAULT_BROWSER_HEADERS } = await import('../shared/security.js');
+  const { TextEncodingSanitizer } = await import('../shared/textEncodingSanitizer.js');
 
   const args = process.argv.slice(2);
   const asJson = args.includes('--json');
@@ -118,7 +119,7 @@ async function main() {
   if (dirIdx >= 0) {
     const dir = path.resolve(callerDir, args[dirIdx + 1]);
     for (const name of fs.readdirSync(dir).filter((f) => /\.html?$/i.test(f)).sort()) {
-      const html = fs.readFileSync(path.join(dir, name), 'utf8');
+      const html = TextEncodingSanitizer.decodeBufferWithAutoEncoding(fs.readFileSync(path.join(dir, name)));
       const r = ScraperService.processHtml(`file://${name}`, html, 'CHEERIO' as any);
       samples.push({ category: 'Arquivo', source: name, rawChars: html.length, cleanChars: r.cleanMarkdown.length });
     }
@@ -128,8 +129,14 @@ async function main() {
       : parseUrlList(fileIdx >= 0 ? path.resolve(callerDir, args[fileIdx + 1]) : defaultList);
     for (const { category, url } of targets) {
       try {
-        const resp = await safeHttpGet(url, { headers: DEFAULT_BROWSER_HEADERS, timeout: 20000, retries: 1 });
-        const html = typeof resp.data === 'string' ? resp.data : JSON.stringify(resp.data);
+        const resp = await safeHttpGet(url, {
+          headers: DEFAULT_BROWSER_HEADERS,
+          timeout: 20000,
+          retries: 1,
+          responseType: 'arraybuffer',
+        });
+        const contentType = String(resp.headers['content-type'] || '').toLowerCase();
+        const html = TextEncodingSanitizer.decodeBufferWithAutoEncoding(Buffer.from(resp.data), contentType);
         const r = ScraperService.processHtml(url, html, 'CHEERIO' as any);
         samples.push({ category, source: new URL(url).hostname, rawChars: html.length, cleanChars: r.cleanMarkdown.length });
       } catch (err: any) {
