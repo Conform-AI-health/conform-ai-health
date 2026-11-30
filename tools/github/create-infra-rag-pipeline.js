@@ -129,7 +129,7 @@ async function main() {
     path.join(__dirname, 'current-infra-rag-item.json'),
     JSON.stringify({ itemId, title: task.title }, null, 2)
   );
-  console.log(`💾 ID salvo em scripts/current-infra-rag-item.json`);
+  console.log(`💾 ID salvo em tools/github/current-infra-rag-item.json`);
 }
 
 main().catch(err => {

@@ -41,8 +41,8 @@ async function run() {
     body: iss.body
   }));
 
-  fs.writeFileSync('scripts/issues_dump.json', JSON.stringify(summary, null, 2));
-  console.log('Salvo em scripts/issues_dump.json');
+  fs.writeFileSync('tools/github/issues_dump.json', JSON.stringify(summary, null, 2));
+  console.log('Salvo em tools/github/issues_dump.json');
 }
 
 run().catch(console.error);

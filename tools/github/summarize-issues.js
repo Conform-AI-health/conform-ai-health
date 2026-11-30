@@ -1,6 +1,6 @@
 const fs = require('fs');
 
-const issues = JSON.parse(fs.readFileSync('scripts/issues_dump.json', 'utf8'));
+const issues = JSON.parse(fs.readFileSync('tools/github/issues_dump.json', 'utf8'));
 
 console.log(`Total issues: ${issues.length}\n`);
 
