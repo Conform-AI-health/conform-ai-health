@@ -102,6 +102,7 @@ async function main() {
 
   const { ScraperService } = await import('../services/scraperService.js');
   const { safeHttpGet, DEFAULT_BROWSER_HEADERS } = await import('../shared/security.js');
+  const { TextEncodingSanitizer } = await import('../shared/textEncodingSanitizer.js');
 
   const args = process.argv.slice(2);
   const asJson = args.includes('--json');
@@ -109,25 +110,33 @@ async function main() {
   const fileIdx = args.indexOf('--file');
   const urlArgs = args.filter((a) => /^https?:\/\//.test(a));
   const defaultList = path.resolve(__dirname, '../../../docs/benchmarks/token-benchmark-urls.txt');
+  // `npm --prefix dashboard run` troca o cwd; caminhos relativos partem de onde o comando foi chamado.
+  const callerDir = process.env.INIT_CWD || process.cwd();
 
   const samples: TokenBenchmarkSample[] = [];
   const failures: string[] = [];
 
   if (dirIdx >= 0) {
-    const dir = path.resolve(args[dirIdx + 1]);
+    const dir = path.resolve(callerDir, args[dirIdx + 1]);
     for (const name of fs.readdirSync(dir).filter((f) => /\.html?$/i.test(f)).sort()) {
-      const html = fs.readFileSync(path.join(dir, name), 'utf8');
+      const html = TextEncodingSanitizer.decodeBufferWithAutoEncoding(fs.readFileSync(path.join(dir, name)));
       const r = ScraperService.processHtml(`file://${name}`, html, 'CHEERIO' as any);
       samples.push({ category: 'Arquivo', source: name, rawChars: html.length, cleanChars: r.cleanMarkdown.length });
     }
   } else {
     const targets = urlArgs.length
       ? urlArgs.map((url) => ({ category: 'URL', url }))
-      : parseUrlList(fileIdx >= 0 ? path.resolve(args[fileIdx + 1]) : defaultList);
+      : parseUrlList(fileIdx >= 0 ? path.resolve(callerDir, args[fileIdx + 1]) : defaultList);
     for (const { category, url } of targets) {
       try {
-        const resp = await safeHttpGet(url, { headers: DEFAULT_BROWSER_HEADERS, timeout: 20000, retries: 1 });
-        const html = typeof resp.data === 'string' ? resp.data : JSON.stringify(resp.data);
+        const resp = await safeHttpGet(url, {
+          headers: DEFAULT_BROWSER_HEADERS,
+          timeout: 20000,
+          retries: 1,
+          responseType: 'arraybuffer',
+        });
+        const contentType = String(resp.headers['content-type'] || '').toLowerCase();
+        const html = TextEncodingSanitizer.decodeBufferWithAutoEncoding(Buffer.from(resp.data), contentType);
         const r = ScraperService.processHtml(url, html, 'CHEERIO' as any);
         samples.push({ category, source: new URL(url).hostname, rawChars: html.length, cleanChars: r.cleanMarkdown.length });
       } catch (err: any) {
@@ -144,13 +153,13 @@ async function main() {
     console.log(renderMarkdownTable(summary));
     if (failures.length) console.log(`\nIgnoradas (${failures.length}):\n- ${failures.join('\n- ')}`);
   }
-  process.exit(samples.length ? 0 : 1);
+  process.exitCode = samples.length ? 0 : 1;
 }
 
 const isDirectRun = process.argv[1]?.replace(/\\/g, '/').match(/scripts\/benchmarkTokenReduction\.(ts|js)$/);
 if (isDirectRun) {
   main().catch((err) => {
     console.error(err);
-    process.exit(1);
+    process.exitCode = 1;
   });
 }
