@@ -1,5 +1,6 @@
 import { Resend } from 'resend';
 import { env } from '../config/env.js';
+import { splitExecutiveSummaryParagraphs } from '../shared/executiveSummaryFormatter.js';
 
 export interface AuditReportEmailData {
   id: string;
@@ -177,7 +178,16 @@ export class EmailService {
 
     const safeClientName = escapeHtml(clientName);
     const safeTargetUrl = escapeHtml(report.targetUrl);
-    const safeSummary = report.summary ? escapeHtml(report.summary) : '';
+    const summaryParagraphs = splitExecutiveSummaryParagraphs(report.summary, report.targetUrl);
+    const safeSummaryHtml =
+      summaryParagraphs.length > 0
+        ? `<div style="background: #070d1e; padding: 14px 16px; border-radius: 8px; border-left: 3px solid #38bdf8; margin: 16px 0;">${summaryParagraphs
+            .map(
+              (p, idx) =>
+                `<p style="margin: ${idx === summaryParagraphs.length - 1 ? '0' : '0 0 10px 0'}; font-size: 13px; color: #cbd5e1; line-height: 1.6;"><em>${escapeHtml(p)}</em></p>`
+            )
+            .join('')}</div>`
+        : '';
     const safeVerdict = escapeHtml(report.verdict);
 
     const htmlContent = `
@@ -236,7 +246,7 @@ export class EmailService {
             </tr>
           </table>
 
-          ${safeSummary ? `<p style="background: #070d1e; padding: 12px; border-radius: 8px; border-left: 3px solid #38bdf8; font-size: 13px;"><em>"${safeSummary}"</em></p>` : ''}
+          ${safeSummaryHtml}
 
           <div class="button-container">
             <a href="${reportUrl}" class="btn">Visualizar Laudo Completo no Portal</a>

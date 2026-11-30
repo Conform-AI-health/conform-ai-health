@@ -5,6 +5,7 @@ import { AgentRepository } from '../repositories/agentRepository.js';
 import { ReportRepository } from '../repositories/reportRepository.js';
 import { SystemLogRepository } from '../repositories/systemLogRepository.js';
 import { ScraperService } from './scraperService.js';
+import { formatExecutiveSummaryText } from '../shared/executiveSummaryFormatter.js';
 import { Client, ClientStatus, Role, ExtractionMode } from '@prisma/client';
 
 export interface ClientListQuery {
@@ -14,7 +15,7 @@ export interface ClientListQuery {
   status?: ClientStatus;
 }
 
-export function sanitizeClientSummary(summary?: string | null): string {
+export function sanitizeClientSummary(summary?: string | null, targetUrl?: string | null): string {
   if (!summary) return 'Laudo preliminar de conformidade deontológica.';
   const isTechnicalRagLeak =
     summary.includes('A recuperação encontrou') ||
@@ -31,7 +32,7 @@ export function sanitizeClientSummary(summary?: string | null): string {
   if (isTechnicalRagLeak) {
     return 'Auditoria preliminar inconclusiva: O canal digital foi submetido à varredura preventiva e encontra-se em fase de validação complementar pela equipe de governança e auditoria regulatória. Revisão humana em andamento.';
   }
-  return summary;
+  return formatExecutiveSummaryText(summary, targetUrl || undefined);
 }
 
 export class ClientService {
@@ -107,7 +108,7 @@ export class ClientService {
 
     const sanitizedReports = latestReports.map((r) => ({
       ...r,
-      summary: sanitizeClientSummary(r.summary),
+      summary: sanitizeClientSummary(r.summary, r.targetUrl),
     }));
 
     const latest = latestReports[0];

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { formatClientAuditSummary } from '../utils/summarySanitizer';
+import { formatClientAuditSummary, splitExecutiveSummaryParagraphs } from '../utils/summarySanitizer';
 
 describe('formatClientAuditSummary', () => {
   it('deve retornar mensagem institucional amigável quando o summary contiver dados técnicos de RAG', () => {
@@ -28,5 +28,18 @@ describe('formatClientAuditSummary', () => {
   it('deve retornar fallback seguro para resumos vazios ou nulos', () => {
     expect(formatClientAuditSummary(null)).toContain('Laudo preliminar de conformidade');
     expect(formatClientAuditSummary('')).toContain('Laudo preliminar de conformidade');
+  });
+
+  it('deve separar laudos multipágina em um parágrafo por página e remover parágrafos duplicados', () => {
+    const multiPage = [
+      'Página 1 — Termo de Ciência (/termo): Atende à Resolução CFM nº 2.454/2026.',
+      'Página 2 — Painel Médico (/): Interface operacional sem infrações éticas.',
+      'Página 2 — Painel Médico (/): Interface operacional sem infrações éticas.',
+    ].join('\n\n');
+
+    const paragraphs = splitExecutiveSummaryParagraphs(multiPage);
+    expect(paragraphs).toHaveLength(2);
+    expect(paragraphs[0]).toContain('Página 1 — Termo de Ciência');
+    expect(paragraphs[1]).toContain('Página 2 — Painel Médico');
   });
 });

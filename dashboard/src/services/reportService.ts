@@ -1,6 +1,7 @@
 import { ReportRepository } from '../repositories/reportRepository.js';
 import { SystemLogRepository } from '../repositories/systemLogRepository.js';
 import { AIStructuredContractAdapter } from '../shared/aiStructuredContract.js';
+import { formatExecutiveSummaryText } from '../shared/executiveSummaryFormatter.js';
 import { EmailService } from './emailService.js';
 import { Role, Verdict, AuditStatus, RuleSeverity } from '@prisma/client';
 
@@ -146,6 +147,9 @@ export class ReportService {
 
     return {
       ...report,
+      ...(typeof report.summary === 'string'
+        ? { summary: formatExecutiveSummaryText(report.summary, report.targetUrl || undefined) }
+        : {}),
       violations: enrichedViolations,
     };
   }
