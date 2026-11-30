@@ -29,10 +29,10 @@ jobs:
       - name: Escanear Segredos no Repositório (Gitleaks OSS)
         run: gitleaks detect --source . --verbose --redact
 
-      - name: Setup Node.js 20.x
+      - name: Setup Node.js 22.x
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: 'npm'
 
       - name: Instalar Dependências do Monorepo e Workspaces

@@ -7,9 +7,9 @@ const agentFieldsSchema = z.object({
   name: z.string().min(2, 'Nome do agente é obrigatório'),
   code: z.string().optional().nullable(),
   description: z.string().optional().nullable(),
-  category: z.string().optional().default('DEONTOLOGIA_MEDICA'),
-  extractionMode: z.enum(['PUPPETEER', 'CHEERIO', 'FALLBACK_AI', 'MCP', 'FIRECRAWL']).default('FIRECRAWL'),
-  tags: z.array(z.string()).default(['cfm']),
+  category: z.string().optional(),
+  extractionMode: z.enum(['PUPPETEER', 'CHEERIO', 'FALLBACK_AI', 'MCP', 'FIRECRAWL']),
+  tags: z.array(z.string()),
   targetUrl: z
     .string()
     .url('Formato de URL inválido')
@@ -21,7 +21,7 @@ const agentFieldsSchema = z.object({
     .or(z.literal('')),
   systemPrompt: z.string().optional().nullable(),
   clientId: z.string().optional().nullable(),
-  regulatoryFramework: z.string().optional().default('Conformidade Deontológica em Saúde'),
+  regulatoryFramework: z.string().optional(),
   cronSchedule: z
     .string()
     .optional()
@@ -29,15 +29,23 @@ const agentFieldsSchema = z.object({
     .refine((val) => !val || AuditSchedulerService.isValidCron(val), {
       message: 'Expressão cron inválida. Deve seguir o padrão UNIX de 5 campos (ex: "0 */6 * * *").',
     }),
-  hasAuth: z.boolean().optional().default(false),
+  hasAuth: z.boolean().optional(),
   authUsername: z.string().optional().nullable(),
   authPassword: z.string().optional().nullable(),
-  enabled: z.boolean().optional().default(true),
+  enabled: z.boolean().optional(),
 });
 
-const createAgentSchema = agentFieldsSchema;
+// Defaults só na criação: no Zod 4, `.partial()` ainda aplica `.default()` e o PUT sobrescreveria campos omitidos.
+export const createAgentSchema = agentFieldsSchema.extend({
+  category: agentFieldsSchema.shape.category.default('DEONTOLOGIA_MEDICA'),
+  extractionMode: agentFieldsSchema.shape.extractionMode.default('FIRECRAWL'),
+  tags: agentFieldsSchema.shape.tags.default(['cfm']),
+  regulatoryFramework: agentFieldsSchema.shape.regulatoryFramework.default('Conformidade Deontológica em Saúde'),
+  hasAuth: agentFieldsSchema.shape.hasAuth.default(false),
+  enabled: agentFieldsSchema.shape.enabled.default(true),
+});
 
-const updateAgentSchema = agentFieldsSchema.partial().extend({
+export const updateAgentSchema = agentFieldsSchema.partial().extend({
   cronSchedule: z
     .string()
     .optional()

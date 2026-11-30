@@ -3,7 +3,7 @@
 > **Plataforma de auditoria contínua de conformidade ética e regulatória para clínicas, hospitais, operadoras e healthtechs (desenvolvida para o Hack Brasil 2026).**
 
 [![CI/CD](https://github.com/Conform-AI-health/conform-ai-health/actions/workflows/ci-deploy.yml/badge.svg?branch=main)](https://github.com/Conform-AI-health/conform-ai-health/actions/workflows/ci-deploy.yml)
-[![Node.js](https://img.shields.io/badge/Node.js-20.18-green?logo=node.js)](dashboard/Dockerfile)
+[![Node.js](https://img.shields.io/badge/Node.js-22-green?logo=node.js)](dashboard/Dockerfile)
 [![React](https://img.shields.io/badge/React-18-cyan?logo=react)](dashboard-web/package.json)
 [![MongoDB Atlas](https://img.shields.io/badge/MongoDB-Atlas_Vector_Search-47A248?logo=mongodb)](dashboard/prisma/schema.prisma)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
