@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ScraperService } from '../services/scraperService.js';
 import { ClientScraperService } from '../services/clientScraperService.js';
+import { FirecrawlService } from '../services/firecrawlService.js';
+import { AuditExecutionService } from '../services/auditExecutionService.js';
 import { ReconciliationEngine } from '../services/reconciliationEngine.js';
 import { NormsResolver } from '../services/normsResolver.js';
 import { SemanticEmbeddingService } from '../services/semanticEmbeddingService.js';
@@ -15,6 +17,7 @@ import { prisma } from '../config/prisma.js';
 
 describe('🧪 Suíte de Testes: Autenticação de Scraping, Telemetria e Auto-Tagging de Chunks (T36 a T39)', () => {
   beforeEach(() => {
+    vi.restoreAllMocks();
     vi.clearAllMocks();
   });
 
@@ -452,6 +455,416 @@ describe('🧪 Suíte de Testes: Autenticação de Scraping, Telemetria e Auto-T
         })
       ).rejects.toThrow(/\[AUTH_LOGIN_FAILED\].*Acesso recusado/);
     });
+
+    it('discoverPrioritizedInternalLinks deve priorizar links de linhas de tabelas (TABLE_LINK) sobre filtros e emitir CONFIRMATION_CLICK + TABLE_LINKS na telemetria', async () => {
+      const htmlComTabela = `
+        <html>
+          <body>
+            <header><a href="/?card=aguardando">Aguardando</a></header>
+            <table>
+              <thead>
+                <tr><th><a href="/?ordem_sla=sla_asc">SITUAÇÃO SLA</a></th></tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><a href="/caso/22">SIGO-B08-AURORA</a></td>
+                  <td><a href="/caso/22">Revisar</a></td>
+                </tr>
+                <tr>
+                  <td><a href="/caso/20">SIGO-B02-AURORA</a></td>
+                </tr>
+              </tbody>
+            </table>
+            <form action="/sair"><button type="submit">Sair</button></form>
+          </body>
+        </html>
+      `;
+
+      const prioritized = ScraperService.discoverPrioritizedInternalLinks(
+        'https://portal-auditia.med.br/',
+        htmlComTabela
+      );
+
+      expect(prioritized[0]).toMatchObject({
+        url: 'https://portal-auditia.med.br/caso/22',
+        origin: 'TABLE_LINK',
+      });
+      expect(prioritized[1]).toMatchObject({
+        url: 'https://portal-auditia.med.br/caso/20',
+        origin: 'TABLE_LINK',
+      });
+      // Link de ordenação no <thead> deve ser ignorado
+      expect(prioritized.some((p) => p.url.includes('ordem_sla'))).toBe(false);
+
+      vi.spyOn(ScraperService, 'scrape').mockImplementationOnce(async () => {
+        const emit = (ScraperService as any).emitTelemetryEvent?.bind(ScraperService);
+        const navPages = [
+          {
+            step: 1,
+            url: 'https://portal-auditia.med.br/termo',
+            title: 'Termo de Ciência · AuditIA',
+            statusCode: 200,
+            charsExtracted: 420,
+            linksDiscovered: 0,
+            origin: 'POST_LOGIN' as const,
+            confirmationClicked: 'Aceitar e continuar',
+            durationMs: 110,
+          },
+          {
+            step: 2,
+            url: 'https://portal-auditia.med.br/',
+            title: 'Painel de auditoria médica · AuditIA',
+            statusCode: 200,
+            charsExtracted: 950,
+            linksDiscovered: 2,
+            tableLinksCount: 2,
+            origin: 'CONFIRMATION_BUTTON' as const,
+            linkLabel: 'Aceitar e continuar',
+            durationMs: 140,
+          },
+          {
+            step: 3,
+            url: 'https://portal-auditia.med.br/caso/22',
+            title: 'Caso 22 · AuditIA',
+            statusCode: 200,
+            charsExtracted: 1850,
+            linksDiscovered: 1,
+            origin: 'TABLE_LINK' as const,
+            linkLabel: 'SIGO-B08-AURORA',
+            durationMs: 130,
+          },
+        ];
+        if (emit) {
+          await emit({
+            type: 'AUTH_SUCCESS',
+            loginUrl: 'https://portal-auditia.med.br/login',
+            authenticatedUrl: 'https://portal-auditia.med.br/termo',
+            username: 'auditor-aurora',
+            loginDetected: true,
+            engine: 'PUPPETEER',
+            timestamp: new Date().toISOString(),
+          });
+          await emit({
+            type: 'CONFIRMATION_CLICK',
+            fromUrl: 'https://portal-auditia.med.br/termo',
+            toUrl: 'https://portal-auditia.med.br/',
+            buttonText: 'Aceitar e continuar',
+            checkboxesChecked: ['Li e aceito as condições de uso responsável.'],
+            timestamp: new Date().toISOString(),
+          });
+          await emit({
+            type: 'TABLE_LINKS_DISCOVERED',
+            pageUrl: 'https://portal-auditia.med.br/',
+            pageTitle: 'Painel de auditoria médica · AuditIA',
+            tableLinks: [
+              { url: 'https://portal-auditia.med.br/caso/22', label: 'SIGO-B08-AURORA' },
+              { url: 'https://portal-auditia.med.br/caso/20', label: 'SIGO-B02-AURORA' },
+            ],
+            timestamp: new Date().toISOString(),
+          });
+          for (const np of navPages) {
+            await emit({
+              type: 'PAGE_NAVIGATION',
+              step: np.step,
+              totalQueued: 3,
+              url: np.url,
+              title: np.title,
+              statusCode: 200,
+              charsExtracted: np.charsExtracted,
+              linksDiscovered: np.linksDiscovered,
+              tableLinksCount: np.tableLinksCount,
+              origin: np.origin,
+              linkLabel: np.linkLabel,
+              authenticated: true,
+              engine: 'PUPPETEER',
+              timestamp: new Date().toISOString(),
+            });
+          }
+          await emit({
+            type: 'CRAWL_SUMMARY',
+            targetUrl: 'https://portal-auditia.med.br/login',
+            authenticated: true,
+            totalPagesVisited: 3,
+            navigatedPages: navPages,
+            confirmationsClicked: [
+              {
+                fromUrl: 'https://portal-auditia.med.br/termo',
+                toUrl: 'https://portal-auditia.med.br/',
+                buttonText: 'Aceitar e continuar',
+                checkboxesChecked: ['Li e aceito as condições de uso responsável.'],
+                timestamp: new Date().toISOString(),
+              },
+            ],
+            totalChars: 3220,
+            engine: 'PUPPETEER',
+            timestamp: new Date().toISOString(),
+          });
+        }
+        return {
+          url: 'https://portal-auditia.med.br/login',
+          mode: 'PUPPETEER',
+          title: 'Painel de auditoria médica · AuditIA',
+          rawHtmlLength: 6000,
+          cleanMarkdown: '# Painel AuditIA\n## Caso 22\nPET-CT oncológico',
+          tokensEstimatedRaw: 1500,
+          tokensEstimatedClean: 800,
+          tokensSavedPercentage: 46,
+          detectedTags: ['CFM', 'ANS'],
+          extractedEntities: {
+            crms: [],
+            rqes: [],
+            states: [],
+            hasBeforeAfterMention: false,
+            hasPromotionalPricing: false,
+            hasGuaranteedResultMention: false,
+          },
+          authSuccess: true,
+          loginDetected: true,
+          navigatedPages: navPages,
+        } as any;
+      });
+
+      const systemLogSpy = vi.spyOn(prisma.systemLog, 'create').mockResolvedValue({ id: 'l1' } as any);
+
+      const res = await ClientScraperService.scrapeClientAsset({
+        url: 'https://portal-auditia.med.br/login',
+        correlationId: 'rep-full-crawl',
+        auth: {
+          hasAuth: true,
+          username: 'auditor-aurora',
+          password: 'SenhaRealForte!2026',
+        },
+      });
+
+      expect(res.navigatedPages).toHaveLength(3);
+      const msgs = systemLogSpy.mock.calls.map((c: any) => c[0]?.data?.message || '');
+      expect(msgs.some((m: string) => m.includes('[SCRAPER] [CONFIRMATION_CLICK]'))).toBe(true);
+      expect(msgs.some((m: string) => m.includes('[SCRAPER] [TABLE_LINKS]'))).toBe(true);
+      expect(msgs.some((m: string) => m.includes('[LINK DE TABELA]'))).toBe(true);
+      expect(msgs.some((m: string) => m.includes('[SCRAPER] [NAVIGATION_COMPLETE]'))).toBe(true);
+    });
+
+    it('AuditExecutionService deve realizar tageamento individual por página e auditar cada página única com suas próprias normas RAG', async () => {
+      const page1 = ScraperService.processHtml(
+        'https://portal-auditia.med.br/termo',
+        '<html><head><title>Termo de Ciência LGPD</title></head><body><h1>Termo de Privacidade</h1><p>Consentimento para tratamento de dados pessoais conforme LGPD.</p></body></html>',
+        'PUPPETEER'
+      );
+      const page2 = ScraperService.processHtml(
+        'https://portal-auditia.med.br/caso/22',
+        '<html><head><title>Caso 22 — Botox Promocional</title></head><body><h1>Caso 22</h1><p>Aplicação de toxina botulínica Anvisa com 50% de desconto na black friday e antes e depois!</p></body></html>',
+        'PUPPETEER'
+      );
+
+      const consolidated = ScraperService.consolidateMultiPageResults(
+        'https://portal-auditia.med.br/login',
+        [
+          {
+            result: page1,
+            info: {
+              step: 1,
+              url: 'https://portal-auditia.med.br/termo',
+              title: page1.title,
+              statusCode: 200,
+              charsExtracted: page1.cleanMarkdown.length,
+              linksDiscovered: 1,
+              origin: 'POST_LOGIN',
+              durationMs: 100,
+            },
+          },
+          {
+            result: page2,
+            info: {
+              step: 2,
+              url: 'https://portal-auditia.med.br/caso/22',
+              title: page2.title,
+              statusCode: 200,
+              charsExtracted: page2.cleanMarkdown.length,
+              linksDiscovered: 0,
+              origin: 'TABLE_LINK',
+              linkLabel: 'SIGO-B08',
+              durationMs: 120,
+            },
+          },
+        ],
+        'PUPPETEER',
+        { authSuccess: true, loginDetected: true, authenticatedUrl: 'https://portal-auditia.med.br/termo' }
+      );
+
+      expect(consolidated.scrapedPages).toHaveLength(2);
+      expect(consolidated.scrapedPages![0].detectedTags).toContain('LGPD');
+      expect(consolidated.scrapedPages![1].detectedTags).toEqual(
+        expect.arrayContaining(['ANVISA', 'PUBLICIDADE'])
+      );
+
+      vi.spyOn(prisma.auditReport, 'update').mockResolvedValue({
+        id: 'rep-multi-1',
+        clientId: 'cli-1',
+        targetUrl: 'https://portal-auditia.med.br/login',
+      } as any);
+      vi.spyOn(prisma.agentModule, 'findFirst').mockResolvedValue({
+        id: 'mod-multi-1',
+        name: 'AuditAI',
+        code: 'auditai-1',
+        clientId: 'cli-1',
+        tags: ['cfm'],
+        hasAuth: true,
+        authUsername: 'auditor-aurora',
+        authPassword: encryptSecret('SenhaForte#123'),
+      } as any);
+      vi.spyOn(prisma.agentModule, 'update').mockResolvedValue({} as any);
+      vi.spyOn(prisma.client, 'findUnique').mockResolvedValue({
+        id: 'cli-1',
+        name: 'AuditAI',
+        tradeName: 'AuditAI',
+        users: [],
+      } as any);
+      vi.spyOn(prisma.client, 'findMany').mockResolvedValue([] as any);
+      vi.spyOn(prisma, '$transaction').mockImplementation(async (cb: any) =>
+        cb({
+          auditReport: { update: vi.fn().mockResolvedValue({}) },
+          violation: { deleteMany: vi.fn().mockResolvedValue({}), createMany: vi.fn().mockResolvedValue({}) },
+        })
+      );
+      const sysLogSpy = vi.spyOn(prisma.systemLog, 'create').mockResolvedValue({ id: 'sl-1' } as any);
+
+      vi.spyOn(FirecrawlService, 'scrape').mockResolvedValueOnce({
+        status: 'EXTRACTION_PERSISTED',
+        markdown: consolidated.cleanMarkdown,
+        rawContent: consolidated.cleanMarkdown,
+        contentHash: 'hash-consolidated-123',
+        url: 'https://portal-auditia.med.br/login',
+        clientId: 'cli-1',
+        moduleId: 'mod-multi-1',
+        source: 'FIRECRAWL_FALLBACK_ENGINE',
+        createdAt: new Date(),
+        extractedAt: new Date().toISOString(),
+        tokensCount: 250,
+        tags: consolidated.detectedTags,
+        authSuccess: true,
+        loginDetected: true,
+        authenticatedUrl: 'https://portal-auditia.med.br/termo',
+        navigatedPages: consolidated.navigatedPages,
+        scrapedPages: consolidated.scrapedPages,
+        telemetryLogged: true,
+      });
+
+      const resolveCtxSpy = vi
+        .spyOn(ReconciliationEngine, 'resolveAgentContext')
+        .mockImplementation(async (_modId, _query, extraTags) => ({
+          id: 'mod-multi-1',
+          name: 'AuditAI',
+          systemPrompt: 'Prompt deontológico',
+          tags: extraTags || ['cfm'],
+          activeNorms: [
+            {
+              id: `norm-${(extraTags || []).join('-')}`,
+              normCode: extraTags?.includes('lgpd') ? 'LEI-13709-LGPD' : 'CFM-RES-2336-2023',
+              source: 'CFM',
+              title: 'Norma Aplicável da Página',
+              article: 'Art. 9º',
+              severityDefault: 'GRAVE' as any,
+              keywords: extraTags || ['cfm'],
+              content: 'Vedação de desconto promocional e proteção de dados.',
+              correctiveGuidance: 'Corrigir.',
+              validity: {
+                publishedAt: '2023-01-01',
+                effectiveDate: '2023-01-01',
+                revokedAt: null,
+                isRevoked: false,
+                officialGazette: 'DOU',
+              },
+            },
+          ],
+          resolvedDbNorms: [],
+          retrievalStatus: 'READY',
+          retrievalSource: 'MongoDB (norms/norms_chunk)',
+          retrievalCandidatesCount: 1,
+        }));
+
+      const reconcileSpy = vi
+        .spyOn(ReconciliationEngine, 'reconcileWithCacheMeta')
+        .mockImplementation(async (pageScrape) => {
+          const isCaso22 = pageScrape.url.includes('/caso/22');
+          return {
+            output: {
+              verdict: isCaso22 ? 'NAO_CONFORME' : 'CONFORME',
+              score: isCaso22 ? 65 : 100,
+              summary: isCaso22 ? 'Infração promocional no Caso 22.' : 'Termo LGPD conforme.',
+              violations: isCaso22
+                ? [
+                    {
+                      normCode: 'CFM-RES-2336-2023',
+                      normArticle: 'Art. 9º',
+                      severity: 'GRAVE',
+                      detectedText: '50% de desconto na black friday',
+                      correctiveAdvice: 'Remover promoção.',
+                    },
+                  ]
+                : [],
+              promptTokens: 300,
+              completionTokens: 80,
+              totalTokens: 380,
+              sourcesUsed: [isCaso22 ? 'CFM-RES-2336-2023 (Art. 9º)' : 'LEI-13709-LGPD (Art. 9º)'],
+              aiModelUsed: 'gemini:gemini-2.0-flash',
+              groundingScore: 100,
+              hallucinationRisk: 'NONE',
+              guardrailsApplied: true,
+              hallucinationsInterceptedCount: 0,
+            },
+            cacheHit: false,
+            tokensSavedByCache: 0,
+          };
+        });
+
+      const execResult = await AuditExecutionService.execute({
+        auditReportId: 'rep-multi-1',
+        clientId: 'cli-1',
+        targetUrl: 'https://portal-auditia.med.br/login',
+        agentModuleId: 'mod-multi-1',
+        auth: {
+          hasAuth: true,
+          username: 'auditor-aurora',
+          password: 'SenhaForte#123',
+        },
+      });
+
+      // 1. Garante que resolveAgentContext (RAG) rodou INDIVIDUALMENTE para cada página com as tags da própria página!
+      expect(resolveCtxSpy).toHaveBeenCalledTimes(2);
+      expect(resolveCtxSpy.mock.calls[0][2]).toEqual(expect.arrayContaining(['cfm', 'lgpd']));
+      expect(resolveCtxSpy.mock.calls[1][2]).toEqual(
+        expect.arrayContaining(['cfm', 'anvisa', 'publicidade'])
+      );
+
+      // 2. Garante que reconcileWithCacheMeta (IA + Guardrails) auditou TODAS as páginas individualmente!
+      expect(reconcileSpy).toHaveBeenCalledTimes(2);
+      expect(reconcileSpy.mock.calls[0][0].url).toBe('https://portal-auditia.med.br/termo');
+      expect(reconcileSpy.mock.calls[1][0].url).toBe('https://portal-auditia.med.br/caso/22');
+
+      // 3. Veredito consolidado reflete a violação encontrada na Página #2 (Caso 22)
+      expect(execResult.verdict).toBe('NAO_CONFORME');
+      expect(execResult.violationsCount).toBe(1);
+
+      // 4. Verifica nos logs da Telemetria o pageTagBreakdown e o perPageAudits
+      const logPayloads = sysLogSpy.mock.calls.map((c: any) => c[0]?.data);
+      const taggingLog = logPayloads.find((l: any) =>
+        String(l?.message || '').includes('[AUTO_TAGGING]')
+      );
+      expect(taggingLog).toBeDefined();
+      const taggingDetails = JSON.parse(taggingLog.details);
+      expect(taggingDetails.pageTagBreakdown).toHaveLength(2);
+      expect(taggingDetails.pageTagBreakdown[0].detectedTags).toContain('LGPD');
+      expect(taggingDetails.pageTagBreakdown[1].detectedTags).toContain('ANVISA');
+
+      const multiAuditLog = logPayloads.find((l: any) =>
+        String(l?.message || '').includes('[MULTI_PAGE_AUDIT]')
+      );
+      expect(multiAuditLog).toBeDefined();
+      const multiAuditDetails = JSON.parse(multiAuditLog.details);
+      expect(multiAuditDetails.perPageAudits).toHaveLength(2);
+      expect(multiAuditDetails.perPageAudits[0].verdict).toBe('CONFORME');
+      expect(multiAuditDetails.perPageAudits[1].verdict).toBe('NAO_CONFORME');
+    });
   });
 
   describe('T38: Otimização de Busca dos Chunks RAG com Tags Dinâmicas', () => {
@@ -546,6 +959,29 @@ describe('🧪 Suíte de Testes: Autenticação de Scraping, Telemetria e Auto-T
       const pubNorm = result.norms.find((n) => n.normCode === 'CFM-PUB');
       expect(pubNorm).toBeDefined();
       expect(pubNorm?.relevanceScore).toBeGreaterThan(0);
+    });
+
+    it('discoverPrioritizedInternalLinks deve ignorar streams binários (/documento/37, /documento/37/visualizar, labels PDF) preservando rotas HTML (/caso/22, /regulatoria/guia/10, /documentos)', () => {
+      const base = 'http://portal-clinico.med.br:5000/caso/22';
+      const links = ScraperService.discoverPrioritizedInternalLinks(base, [
+        { href: '/regulatoria/guia/10', text: 'Conferir evidências e critérios' },
+        { href: '/documento/37', text: 'Laudo anexado' },
+        { href: '/documento/37/visualizar', text: 'Visualizar documento' },
+        { href: '/anexo/12', text: 'Pedido médico' },
+        { href: '/relatorio/99', text: 'Baixar PDF' },
+        { href: '/documentos', text: 'Central de Documentos' },
+        { href: '/caso/20', text: 'SIGO-B02-AURORA', inTableRow: true },
+      ]);
+
+      const urls = links.map((l) => l.url);
+      expect(urls).toContain('http://portal-clinico.med.br:5000/caso/20');
+      expect(urls).toContain('http://portal-clinico.med.br:5000/regulatoria/guia/10');
+      expect(urls).toContain('http://portal-clinico.med.br:5000/documentos');
+
+      expect(urls).not.toContain('http://portal-clinico.med.br:5000/documento/37');
+      expect(urls).not.toContain('http://portal-clinico.med.br:5000/documento/37/visualizar');
+      expect(urls).not.toContain('http://portal-clinico.med.br:5000/anexo/12');
+      expect(urls).not.toContain('http://portal-clinico.med.br:5000/relatorio/99');
     });
   });
 });

@@ -274,6 +274,72 @@ export class TelemetryController {
             ? `CRM/${resolvedClient.crmUf || '-'} ${resolvedClient.crmResponsavel}`
             : 'Não informado';
 
+          // Recupera lista de todas as telas raspadas, tags por página, auditoria por página e botões de confirmação clicados
+          let scrapedScreens: any[] = [];
+          let confirmationsClicked: any[] = [];
+          let pageTagMap = new Map<number, string[]>();
+          let perPageAuditMap = new Map<number, any>();
+          for (const l of recentLogs) {
+            if (l.correlationId !== r.id || !l.details) continue;
+            try {
+              const det = JSON.parse(l.details);
+              if (Array.isArray(det.navigatedPages) && det.navigatedPages.length > scrapedScreens.length) {
+                scrapedScreens = det.navigatedPages;
+              }
+              if (Array.isArray(det.confirmationsClicked) && det.confirmationsClicked.length > confirmationsClicked.length) {
+                confirmationsClicked = det.confirmationsClicked;
+              }
+              if (Array.isArray(det.pageTagBreakdown)) {
+                det.pageTagBreakdown.forEach((pt: any) => {
+                  if (pt?.step && Array.isArray(pt.detectedTags)) {
+                    pageTagMap.set(Number(pt.step), pt.detectedTags);
+                  }
+                });
+              }
+              if (Array.isArray(det.perPageAudits)) {
+                det.perPageAudits.forEach((pa: any) => {
+                  if (pa?.step) {
+                    perPageAuditMap.set(Number(pa.step), pa);
+                  }
+                });
+              }
+            } catch {
+              // Ignora JSON inválido
+            }
+          }
+          scrapedScreens = scrapedScreens.map((scr: any, idx: number) => {
+            const stepNum = Number(scr.step || idx + 1);
+            const pa = perPageAuditMap.get(stepNum);
+            const tags =
+              (Array.isArray(scr.detectedTags) && scr.detectedTags.length > 0
+                ? scr.detectedTags
+                : pageTagMap.get(stepNum)) ||
+              pa?.tags ||
+              [];
+            return {
+              ...scr,
+              detectedTags: tags,
+              ...(pa
+                ? {
+                    normsCount: pa.normsCount,
+                    verdict: pa.verdict,
+                    score: pa.score,
+                    violationsCount: pa.violationsCount,
+                  }
+                : {}),
+            };
+          });
+          if (scrapedScreens.length === 0 && r.targetUrl) {
+            scrapedScreens = [
+              {
+                step: 1,
+                url: r.targetUrl,
+                title: resolvedClientName,
+                origin: 'INITIAL',
+              },
+            ];
+          }
+
           return {
             id: r.id,
             targetUrl: r.targetUrl || 'N/A',
@@ -290,6 +356,8 @@ export class TelemetryController {
             costBrl: cost.costBrl,
             executionTimeMs: r.executionTimeMs ?? 0,
             sourcesUsed: r.sourcesUsed || [],
+            scrapedScreens,
+            confirmationsClicked,
             violationsCount: r.violations?.length || 0,
             createdAt: r.createdAt,
           };

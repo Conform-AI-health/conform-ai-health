@@ -43,6 +43,12 @@ export const LogsTelemetryPage: React.FC = () => {
     aiModelUsed: string;
     sources: string[];
   } | null>(null);
+  const [selectedScreensAudit, setSelectedScreensAudit] = useState<{
+    clientName: string;
+    targetUrl: string;
+    screens: any[];
+    confirmationsClicked?: any[];
+  } | null>(null);
 
   const fetchTelemetry = async (silent = false) => {
     try {
@@ -693,9 +699,26 @@ export const LogsTelemetryPage: React.FC = () => {
                   <tr key={a.id} className="hover:bg-slate-900/60 transition text-xs">
                     <td className="py-3 px-4">
                       <span className="font-semibold text-white block">{a.clientName}</span>
-                      <span className="font-mono text-[11px] text-slate-400 truncate max-w-[160px] block">
+                      <span className="font-mono text-[11px] text-slate-400 truncate max-w-[180px] block" title={a.targetUrl}>
                         {a.targetUrl}
                       </span>
+                      {Array.isArray(a.scrapedScreens) && a.scrapedScreens.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedScreensAudit({
+                              clientName: a.clientName,
+                              targetUrl: a.targetUrl,
+                              screens: a.scrapedScreens,
+                              confirmationsClicked: a.confirmationsClicked || [],
+                            })
+                          }
+                          className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-cyan-950/70 hover:bg-cyan-900 border border-cyan-800/60 text-cyan-300 hover:text-white transition text-[10px] font-mono font-semibold cursor-pointer"
+                          title="Clique para visualizar todas as telas raspadas, botões de confirmação e links de tabelas navegados"
+                        >
+                          <span>🗺️ {a.scrapedScreens.length} {a.scrapedScreens.length === 1 ? 'tela raspada' : 'telas raspadas'}</span>
+                        </button>
+                      )}
                     </td>
                     <td className="py-3 px-4">
                       <span className="font-mono px-2 py-0.5 rounded bg-slate-800 text-purple-300 text-[10px]">
@@ -983,20 +1006,140 @@ export const LogsTelemetryPage: React.FC = () => {
                         </div>
                       )}
 
-                      {/* Visualizador Estruturado para Resumo de Navegação Multipágina */}
-                      {Array.isArray(parsedDetails?.navigatedPages) && parsedDetails.navigatedPages.length > 0 && (
-                        <div className="mt-1.5 p-2 bg-[#080d1a] border border-cyan-900/50 rounded-xl space-y-1.5 font-mono text-[11px]">
-                          <span className="text-[10px] font-bold text-cyan-400 uppercase tracking-wider block">
-                            🗺️ Rotas Navegadas na Varredura ({parsedDetails.navigatedPages.length}):
+                      {/* Visualizador Estruturado para Clique em Botão de Confirmação / Aceite */}
+                      {parsedDetails?.event === 'CONFIRMATION_CLICK' && (
+                        <div className="mt-1.5 p-2 bg-[#080d1a] border border-amber-900/60 rounded-xl space-y-1 font-mono text-[11px]">
+                          <span className="text-[10px] font-bold text-amber-400 uppercase tracking-wider block">
+                            ✅ Botão de Confirmação Acionado Automaticamente:
+                          </span>
+                          <div className="flex flex-wrap gap-1.5 text-[10px]">
+                            <span className="px-2 py-0.5 rounded bg-amber-950/60 border border-amber-800/50 text-amber-200">
+                              🖱️ "{parsedDetails.buttonText}"
+                            </span>
+                            {Array.isArray(parsedDetails.checkboxesChecked) && parsedDetails.checkboxesChecked.length > 0 && (
+                              <span className="px-2 py-0.5 rounded bg-emerald-950/60 border border-emerald-800/50 text-emerald-300">
+                                ☑️ {parsedDetails.checkboxesChecked.join(', ')}
+                              </span>
+                            )}
+                            {parsedDetails.toUrl && (
+                              <span className="px-2 py-0.5 rounded bg-cyan-950/60 border border-cyan-800/50 text-cyan-300">
+                                ➔ {parsedDetails.toUrl}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Visualizador Estruturado para Links Encontrados em Tabelas */}
+                      {parsedDetails?.event === 'TABLE_LINKS_DISCOVERED' && Array.isArray(parsedDetails?.tableLinks) && (
+                        <div className="mt-1.5 p-2 bg-[#080d1a] border border-indigo-900/60 rounded-xl space-y-1.5 font-mono text-[11px]">
+                          <span className="text-[10px] font-bold text-indigo-400 uppercase tracking-wider block">
+                            📋 Links de Tabela Enfileirados para Scrap ({parsedDetails.tableLinks.length}):
                           </span>
                           <div className="flex flex-wrap gap-1.5">
-                            {parsedDetails.navigatedPages.map((nav: any, idx: number) => (
+                            {parsedDetails.tableLinks.map((tl: any, tIdx: number) => (
                               <span
-                                key={idx}
-                                className="px-2 py-0.5 rounded bg-cyan-950/50 border border-cyan-800/50 text-cyan-200 text-[10px]"
+                                key={tIdx}
+                                className="px-2 py-0.5 rounded bg-indigo-950/60 border border-indigo-800/50 text-indigo-200 text-[10px]"
                               >
-                                #{nav.step || idx + 1} {nav.url} ({nav.charsExtracted || 0} chars)
+                                🔗 {tl.label ? `${tl.label} (${tl.url})` : tl.url}
                               </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Visualizador Estruturado para Resumo Completo de Telas Raspadas */}
+                      {Array.isArray(parsedDetails?.navigatedPages) && parsedDetails.navigatedPages.length > 0 && (
+                        <div className="mt-1.5 p-2.5 bg-[#080d1a] border border-cyan-900/50 rounded-xl space-y-1.5 font-mono text-[11px]">
+                          <span className="text-[10px] font-bold text-cyan-400 uppercase tracking-wider block">
+                            🗺️ Todas as Telas Raspadas na Auditoria ({parsedDetails.navigatedPages.length}):
+                          </span>
+                          <div className="space-y-1">
+                            {parsedDetails.navigatedPages.map((nav: any, idx: number) => (
+                              <div
+                                key={idx}
+                                className="px-2 py-1 rounded bg-cyan-950/40 border border-cyan-800/40 text-cyan-100 text-[10px] flex flex-wrap items-center justify-between gap-2"
+                              >
+                                <span className="font-semibold">
+                                  #{nav.step || idx + 1} — {nav.title || 'Tela Auditada'}{' '}
+                                  <span className="text-cyan-400 font-normal">({nav.url})</span>
+                                </span>
+                                <span className="text-slate-400">
+                                  {nav.origin === 'TABLE_LINK'
+                                    ? `📋 Tabela${nav.linkLabel ? `: ${nav.linkLabel}` : ''}`
+                                    : nav.origin === 'CONFIRMATION_BUTTON'
+                                    ? `✅ Pós-Confirmação`
+                                    : nav.origin === 'POST_LOGIN'
+                                    ? '🔐 Pós-Login'
+                                    : '🔗 Rota'}{' '}
+                                  • {nav.charsExtracted || 0} chars
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Visualizador Estruturado para Tageamento Individual por Página */}
+                      {Array.isArray(parsedDetails?.pageTagBreakdown) && parsedDetails.pageTagBreakdown.length > 0 && (
+                        <div className="mt-1.5 p-2.5 bg-[#080d1a] border border-emerald-900/50 rounded-xl space-y-1.5 font-mono text-[11px]">
+                          <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider block">
+                            🏷️ Tageamento Regulatório por Página ({parsedDetails.pageTagBreakdown.length}):
+                          </span>
+                          <div className="space-y-1">
+                            {parsedDetails.pageTagBreakdown.map((pt: any, ptIdx: number) => (
+                              <div
+                                key={ptIdx}
+                                className="px-2 py-1 rounded bg-emerald-950/30 border border-emerald-800/40 text-slate-200 text-[10px] flex flex-wrap items-center justify-between gap-2"
+                              >
+                                <span className="truncate max-w-[60%]">
+                                  #{pt.step || ptIdx + 1} {pt.title} <span className="text-slate-400">({pt.url})</span>
+                                </span>
+                                <span className="flex flex-wrap gap-1">
+                                  {(pt.detectedTags || []).map((t: string, ti: number) => (
+                                    <span
+                                      key={ti}
+                                      className="px-1.5 py-0.5 rounded bg-emerald-950/80 border border-emerald-700/60 text-emerald-300 font-bold"
+                                    >
+                                      {t}
+                                    </span>
+                                  ))}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Visualizador Estruturado para Auditoria Normativa Individual por Página */}
+                      {Array.isArray(parsedDetails?.perPageAudits) && parsedDetails.perPageAudits.length > 1 && (
+                        <div className="mt-1.5 p-2.5 bg-[#080d1a] border border-purple-900/60 rounded-xl space-y-1.5 font-mono text-[11px]">
+                          <span className="text-[10px] font-bold text-purple-400 uppercase tracking-wider block">
+                            ⚖️ Auditoria com Normas por Página ({parsedDetails.perPageAudits.length} páginas únicas avaliadas):
+                          </span>
+                          <div className="space-y-1">
+                            {parsedDetails.perPageAudits.map((pa: any, paIdx: number) => (
+                              <div
+                                key={paIdx}
+                                className="px-2 py-1 rounded bg-purple-950/30 border border-purple-800/40 text-slate-200 text-[10px] flex flex-wrap items-center justify-between gap-2"
+                              >
+                                <span>
+                                  #{pa.step} <strong className="text-white">{pa.title}</strong>{' '}
+                                  <span className="text-slate-400">({pa.normsCount} normas • Tags: {(pa.tags || []).join(', ')})</span>
+                                </span>
+                                <span
+                                  className={`px-1.5 py-0.5 rounded font-bold ${
+                                    pa.verdict === 'CONFORME'
+                                      ? 'bg-emerald-950 text-emerald-300 border border-emerald-800/50'
+                                      : pa.verdict === 'NAO_CONFORME'
+                                      ? 'bg-rose-950 text-rose-300 border border-rose-800/50'
+                                      : 'bg-amber-950 text-amber-300 border border-amber-800/50'
+                                  }`}
+                                >
+                                  {pa.verdict} ({pa.score}/100)
+                                </span>
+                              </div>
                             ))}
                           </div>
                         </div>
@@ -1007,6 +1150,10 @@ export const LogsTelemetryPage: React.FC = () => {
                         !parsedDetails?.normsAndFilesUsed &&
                         !parsedDetails?.sourcesUsed &&
                         parsedDetails?.event !== 'AUTH_SUCCESS' &&
+                        parsedDetails?.event !== 'CONFIRMATION_CLICK' &&
+                        parsedDetails?.event !== 'TABLE_LINKS_DISCOVERED' &&
+                        !(Array.isArray(parsedDetails?.pageTagBreakdown) && parsedDetails.pageTagBreakdown.length > 0) &&
+                        !(Array.isArray(parsedDetails?.perPageAudits) && parsedDetails.perPageAudits.length > 1) &&
                         !(Array.isArray(parsedDetails?.navigatedPages) && parsedDetails.navigatedPages.length > 0) && (
                         <div className="mt-1 text-[11px] text-slate-400 bg-[#080d1a] border border-slate-800/80 rounded px-2.5 py-1 font-mono inline-block max-w-full overflow-x-auto">
                           {l.details}
@@ -1098,6 +1245,125 @@ export const LogsTelemetryPage: React.FC = () => {
               </span>
               <button
                 onClick={() => setSelectedSourcesAudit(null)}
+                className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-xs font-semibold transition"
+              >
+                Fechar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Dialog: Todas as Telas Raspadas, Botões de Confirmação e Links de Tabelas */}
+      {selectedScreensAudit && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in">
+          <div className="bg-[#0b1329] border border-slate-800 rounded-2xl w-full max-w-2xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden">
+            <div className="flex items-center justify-between p-5 border-b border-slate-800 bg-slate-900/60">
+              <div>
+                <h3 className="text-base font-bold text-white flex items-center gap-2">
+                  <span>🗺️ Telas Raspadas na Auditoria</span>
+                  <span className="px-2 py-0.5 rounded-full text-xs font-mono font-bold bg-cyan-950 text-cyan-300 border border-cyan-800/60">
+                    {selectedScreensAudit.screens.length} {selectedScreensAudit.screens.length === 1 ? 'tela' : 'telas'}
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  {selectedScreensAudit.clientName} &bull; Entrada: <span className="font-mono text-cyan-300">{selectedScreensAudit.targetUrl}</span>
+                </p>
+              </div>
+              <button
+                onClick={() => setSelectedScreensAudit(null)}
+                className="p-1.5 text-slate-400 hover:text-white hover:bg-slate-800 rounded-lg transition"
+                title="Fechar modal"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto flex-1 space-y-2.5 max-h-[55vh]">
+              {Array.isArray(selectedScreensAudit.confirmationsClicked) && selectedScreensAudit.confirmationsClicked.length > 0 && (
+                <div className="p-3 rounded-xl bg-amber-950/30 border border-amber-800/50 text-xs text-amber-200 space-y-1">
+                  <span className="font-bold text-amber-400 block uppercase text-[10px]">
+                    ✅ Botões de Confirmação / Termos Acionados:
+                  </span>
+                  {selectedScreensAudit.confirmationsClicked.map((c: any, idx: number) => (
+                    <div key={idx} className="font-mono text-[11px]">
+                      🖱️ "{c.buttonText}" ({c.fromUrl} ➔ {c.toUrl})
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {selectedScreensAudit.screens.map((scr: any, index: number) => (
+                <div
+                  key={index}
+                  className="p-3 bg-slate-900/70 hover:bg-slate-900 border border-slate-800/80 rounded-xl flex items-start justify-between gap-3 transition"
+                >
+                  <div className="min-w-0">
+                    <span className="font-semibold text-white text-xs block break-words">
+                      #{scr.step || index + 1} — {scr.title || 'Tela Auditada'}
+                    </span>
+                    <span className="text-[11px] text-cyan-400 font-mono mt-0.5 block break-all">
+                      {scr.url}
+                    </span>
+                    {scr.linkLabel && (
+                      <span className="text-[10px] text-slate-400 block mt-0.5">
+                        Acionado via: <span className="text-slate-200 font-medium">{scr.linkLabel}</span>
+                      </span>
+                    )}
+                    {Array.isArray(scr.detectedTags) && scr.detectedTags.length > 0 && (
+                      <div className="flex flex-wrap gap-1 mt-1.5">
+                        {scr.detectedTags.map((tag: string, tIdx: number) => (
+                          <span
+                            key={tIdx}
+                            className="px-1.5 py-0.5 rounded bg-emerald-950/70 border border-emerald-800/50 text-emerald-300 text-[9px] font-mono font-bold"
+                          >
+                            🏷️ {tag}
+                          </span>
+                        ))}
+                        {typeof scr.normsCount === 'number' && (
+                          <span className="px-1.5 py-0.5 rounded bg-teal-950/70 border border-teal-800/50 text-teal-300 text-[9px] font-mono font-bold">
+                            📚 {scr.normsCount} normas
+                          </span>
+                        )}
+                        {scr.verdict && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold ${
+                              scr.verdict === 'CONFORME'
+                                ? 'bg-emerald-950 text-emerald-300 border border-emerald-700/60'
+                                : scr.verdict === 'NAO_CONFORME'
+                                ? 'bg-rose-950 text-rose-300 border border-rose-700/60'
+                                : 'bg-amber-950 text-amber-300 border border-amber-700/60'
+                            }`}
+                          >
+                            ⚖️ {scr.verdict} ({scr.score}/100)
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                  <div className="text-right shrink-0 space-y-1">
+                    <span className="px-2 py-0.5 rounded text-[10px] font-bold font-mono bg-cyan-950 text-cyan-300 border border-cyan-800/50 block">
+                      {scr.origin === 'TABLE_LINK'
+                        ? '📋 Link de Tabela'
+                        : scr.origin === 'CONFIRMATION_BUTTON'
+                        ? '✅ Pós-Confirmação'
+                        : scr.origin === 'POST_LOGIN'
+                        ? '🔐 Pós-Login'
+                        : '🔗 Rota Interna'}
+                    </span>
+                    {scr.charsExtracted ? (
+                      <span className="text-[10px] font-mono text-slate-400 block">
+                        {scr.charsExtracted.toLocaleString('pt-BR')} chars
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="p-4 border-t border-slate-800 bg-slate-900/40 flex justify-end">
+              <button
+                onClick={() => setSelectedScreensAudit(null)}
                 className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-xs font-semibold transition"
               >
                 Fechar

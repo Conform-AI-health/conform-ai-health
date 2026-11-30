@@ -43,7 +43,11 @@ function rejectRequest(response: http.ServerResponse, status: number, message: s
   response.end(message);
 }
 
-async function proxyHttpRequest(request: http.IncomingMessage, response: http.ServerResponse): Promise<void> {
+async function proxyHttpRequest(
+  request: http.IncomingMessage,
+  response: http.ServerResponse,
+  activeSockets: Set<Duplex>
+): Promise<void> {
   if (!['GET', 'HEAD', 'POST', 'OPTIONS'].includes(request.method || '')) {
     rejectRequest(response, 405, 'Method not allowed');
     return;
@@ -90,6 +94,9 @@ async function proxyHttpRequest(request: http.IncomingMessage, response: http.Se
     }
   );
 
+  activeSockets.add(upstream as unknown as Duplex);
+  upstream.once('close', () => activeSockets.delete(upstream as unknown as Duplex));
+
   upstream.setTimeout(15000, () => upstream.destroy(new Error('Upstream request timed out')));
   upstream.on('error', (error) => {
     if (!response.headersSent) {
@@ -98,19 +105,43 @@ async function proxyHttpRequest(request: http.IncomingMessage, response: http.Se
       response.destroy(error);
     }
   });
+  response.once('close', () => {
+    if (!upstream.destroyed) {
+      upstream.destroy();
+    }
+  });
   request.pipe(upstream);
 }
 
 async function proxyHttpsConnect(
   request: http.IncomingMessage,
   clientSocket: Duplex,
-  head: Buffer
+  head: Buffer,
+  activeSockets: Set<Duplex>
 ): Promise<void> {
+  activeSockets.add(clientSocket);
+  clientSocket.once('close', () => activeSockets.delete(clientSocket));
+
+  const terminateClient = (banner?: string) => {
+    if (clientSocket.destroyed) return;
+    if (banner && clientSocket.writable && !(clientSocket as any).writableEnded) {
+      try {
+        clientSocket.end(banner, () => clientSocket.destroy());
+        const t = setTimeout(() => clientSocket.destroy(), 200);
+        t.unref?.();
+        return;
+      } catch {
+        // fallback para destroy imediato
+      }
+    }
+    clientSocket.destroy();
+  };
+
   let targetUrl: URL;
   try {
     targetUrl = new URL(`https://${request.url || ''}`);
   } catch {
-    clientSocket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
+    terminateClient('HTTP/1.1 400 Bad Request\r\n\r\n');
     return;
   }
 
@@ -118,7 +149,7 @@ async function proxyHttpsConnect(
   const targetPort = Number(targetUrl.port) || 443;
   const ALLOWED_CONNECT_PORTS = [443, 8443];
   if (!ALLOWED_CONNECT_PORTS.includes(targetPort)) {
-    clientSocket.end('HTTP/1.1 403 Forbidden: Port not allowed for CONNECT\r\n\r\n');
+    terminateClient('HTTP/1.1 403 Forbidden: Port not allowed for CONNECT\r\n\r\n');
     return;
   }
 
@@ -126,7 +157,7 @@ async function proxyHttpsConnect(
   try {
     target = await resolvePublicTarget(targetUrl);
   } catch {
-    clientSocket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+    terminateClient('HTTP/1.1 403 Forbidden\r\n\r\n');
     return;
   }
 
@@ -136,21 +167,65 @@ async function proxyHttpsConnect(
     port: targetPort,
   });
 
-  upstream.setTimeout(15000, () => upstream.destroy(new Error('Upstream connection timed out')));
+  activeSockets.add(upstream);
+  upstream.once('close', () => activeSockets.delete(upstream));
+
+  let tunnelEstablished = false;
+  const connectTimer = setTimeout(() => {
+    upstream.destroy(new Error('Upstream connection timed out'));
+  }, 15000);
+  connectTimer.unref?.();
+
   upstream.once('connect', () => {
+    tunnelEstablished = true;
+    clearTimeout(connectTimer);
+    // Timeout de ociosidade pós-conexão: destrói ambos os lados evitando sockets half-open pausados
+    upstream.setTimeout(30000, () => {
+      upstream.destroy();
+      clientSocket.destroy();
+    });
+    if (clientSocket.destroyed) {
+      upstream.destroy();
+      return;
+    }
     clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
     if (head.length > 0) upstream.write(head);
     upstream.pipe(clientSocket);
     clientSocket.pipe(upstream);
   });
-  upstream.on('error', () => clientSocket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n'));
-  clientSocket.on('error', () => upstream.destroy());
-  clientSocket.on('close', () => upstream.destroy());
+
+  upstream.on('error', () => {
+    clearTimeout(connectTimer);
+    if (!tunnelEstablished) {
+      terminateClient('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+    } else {
+      clientSocket.destroy();
+    }
+  });
+  upstream.on('close', () => {
+    clearTimeout(connectTimer);
+    if (tunnelEstablished && !clientSocket.destroyed) {
+      clientSocket.destroy();
+    }
+  });
+  clientSocket.on('error', () => {
+    clearTimeout(connectTimer);
+    upstream.destroy();
+  });
+  clientSocket.on('end', () => {
+    upstream.destroy();
+  });
+  clientSocket.on('close', () => {
+    clearTimeout(connectTimer);
+    upstream.destroy();
+  });
 }
 
 export async function startSafeScrapingProxy(): Promise<{ port: number; close: () => Promise<void> }> {
+  const activeSockets = new Set<Duplex>();
+
   const server = http.createServer((request, response) => {
-    void proxyHttpRequest(request, response).catch((error: unknown) => {
+    void proxyHttpRequest(request, response, activeSockets).catch((error: unknown) => {
       if (!response.headersSent) {
         rejectRequest(response, 502, error instanceof Error ? error.message : 'Upstream request failed');
       } else {
@@ -158,9 +233,15 @@ export async function startSafeScrapingProxy(): Promise<{ port: number; close: (
       }
     });
   });
+
+  server.on('connection', (socket: net.Socket) => {
+    activeSockets.add(socket);
+    socket.once('close', () => activeSockets.delete(socket));
+  });
+
   server.on('connect', (request, socket, head) => {
-    void proxyHttpsConnect(request, socket, head).catch(() => {
-      socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n');
+    void proxyHttpsConnect(request, socket, head, activeSockets).catch(() => {
+      socket.destroy();
     });
   });
 
@@ -174,15 +255,47 @@ export async function startSafeScrapingProxy(): Promise<{ port: number; close: (
 
   const address = server.address();
   if (!address || typeof address === 'string') {
-    await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+    await new Promise<void>((resolve) => server.close(() => resolve()));
     throw new Error('Unable to bind safe scraping proxy to a local port.');
   }
 
+  let closed = false;
   return {
     port: address.port,
-    close: () =>
-      new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
-      }),
+    close: () => {
+      if (closed) return Promise.resolve();
+      closed = true;
+
+      return new Promise<void>((resolve) => {
+        const destroyAll = () => {
+          if (typeof (server as any).closeIdleConnections === 'function') {
+            (server as any).closeIdleConnections();
+          }
+          if (typeof (server as any).closeAllConnections === 'function') {
+            (server as any).closeAllConnections();
+          }
+          for (const sock of activeSockets) {
+            try {
+              sock.destroy();
+            } catch {
+              // Ignora erros ao destruir sockets residuais
+            }
+          }
+          activeSockets.clear();
+        };
+
+        const safetyTimer = setTimeout(() => {
+          destroyAll();
+          resolve();
+        }, 1500);
+        safetyTimer.unref?.();
+
+        destroyAll();
+        server.close(() => {
+          clearTimeout(safetyTimer);
+          resolve();
+        });
+      });
+    },
   };
 }

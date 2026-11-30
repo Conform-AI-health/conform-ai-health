@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import crypto from 'node:crypto';
 import axios from 'axios';
 import * as cheerio from 'cheerio';
 import { ExtractionMode } from '@prisma/client';
@@ -11,6 +12,13 @@ import {
   isExplicitlyRevokedNorm as isExplicitlyRevokedNormShared,
 } from '../shared/normTopics.js';
 
+export type NavigationOrigin =
+  | 'INITIAL'
+  | 'POST_LOGIN'
+  | 'CONFIRMATION_BUTTON'
+  | 'TABLE_LINK'
+  | 'INTERNAL_LINK';
+
 export interface NavigatedPageInfo {
   step: number;
   url: string;
@@ -18,7 +26,42 @@ export interface NavigatedPageInfo {
   statusCode: number;
   charsExtracted: number;
   linksDiscovered: number;
+  tableLinksCount?: number;
+  origin?: NavigationOrigin;
+  linkLabel?: string;
+  confirmationClicked?: string;
+  detectedTags?: string[];
+  contentHash?: string;
   durationMs: number;
+}
+
+export interface ScrapedPageUnit {
+  step: number;
+  url: string;
+  title: string;
+  origin?: NavigationOrigin;
+  linkLabel?: string;
+  contentHash: string;
+  rawHtmlLength: number;
+  cleanMarkdown: string;
+  detectedTags: string[];
+  extractedEntities: {
+    extractionCompleted?: boolean;
+    crms: string[];
+    rqes: string[];
+    states: string[];
+    hasBeforeAfterMention: boolean;
+    hasPromotionalPricing: boolean;
+    hasGuaranteedResultMention: boolean;
+  };
+}
+
+export interface ConfirmationActionInfo {
+  fromUrl: string;
+  toUrl: string;
+  buttonText: string;
+  checkboxesChecked: string[];
+  timestamp: string;
 }
 
 export type ScrapeTelemetryEvent =
@@ -40,6 +83,21 @@ export type ScrapeTelemetryEvent =
       timestamp: string;
     }
   | {
+      type: 'CONFIRMATION_CLICK';
+      fromUrl: string;
+      toUrl: string;
+      buttonText: string;
+      checkboxesChecked: string[];
+      timestamp: string;
+    }
+  | {
+      type: 'TABLE_LINKS_DISCOVERED';
+      pageUrl: string;
+      pageTitle: string;
+      tableLinks: Array<{ url: string; label: string }>;
+      timestamp: string;
+    }
+  | {
       type: 'PAGE_NAVIGATION';
       step: number;
       totalQueued: number;
@@ -48,6 +106,10 @@ export type ScrapeTelemetryEvent =
       statusCode: number;
       charsExtracted: number;
       linksDiscovered: number;
+      tableLinksCount?: number;
+      origin?: NavigationOrigin;
+      linkLabel?: string;
+      detectedTags?: string[];
       durationMs: number;
       authenticated: boolean;
       engine: 'PUPPETEER' | 'CHEERIO' | 'FIRECRAWL_API';
@@ -65,6 +127,7 @@ export type ScrapeTelemetryEvent =
       authenticated: boolean;
       totalPagesVisited: number;
       navigatedPages: NavigatedPageInfo[];
+      confirmationsClicked?: ConfirmationActionInfo[];
       totalChars: number;
       engine: 'PUPPETEER' | 'CHEERIO' | 'FIRECRAWL_API';
       timestamp: string;
@@ -73,7 +136,7 @@ export type ScrapeTelemetryEvent =
 export type ScrapeTelemetryObserver = (event: ScrapeTelemetryEvent) => void | Promise<void>;
 
 const scrapeTelemetryStorage = new AsyncLocalStorage<ScrapeTelemetryObserver>();
-const MAX_AUTHENTICATED_CRAWL_PAGES = 10;
+const MAX_AUTHENTICATED_CRAWL_PAGES = 15;
 
 export interface ScrapeResult {
   url: string;
@@ -99,6 +162,8 @@ export interface ScrapeResult {
   authErrorReason?: string;
   authenticatedUrl?: string;
   navigatedPages?: NavigatedPageInfo[];
+  scrapedPages?: ScrapedPageUnit[];
+  confirmationsClicked?: ConfirmationActionInfo[];
 }
 
 export class ScraperService {
@@ -1079,28 +1144,44 @@ export class ScraperService {
   }
 
   /**
-   * Descobre rotas internas da mesma origem (same-origin) para varredura pós-login,
-   * filtrando rotas destrutivas/encerramento de sessão (/logout, /sair, /delete), telas de login e assets binários.
+   * Descobre e prioriza rotas internas da mesma origem (same-origin), destacando links oriundos de linhas de tabelas
+   * (TABLE_LINK) sobre rotas internas comuns (INTERNAL_LINK) e filtros de query string, bloqueando ações destrutivas/logout.
    */
-  public static discoverSameOriginInternalLinks(
+  public static discoverPrioritizedInternalLinks(
     baseUrl: string,
-    htmlOrHrefs: string | Array<{ href: string; text?: string }>
-  ): string[] {
-    let baseOrigin: string;
+    htmlOrHrefs:
+      | string
+      | Array<{
+          href: string;
+          text?: string;
+          inTableRow?: boolean;
+          inTableHeader?: boolean;
+        }>
+  ): Array<{ url: string; label: string; origin: 'TABLE_LINK' | 'INTERNAL_LINK'; isQueryVariant: boolean }> {
+    let baseParsed: URL;
     try {
-      baseOrigin = new URL(baseUrl).origin;
+      baseParsed = new URL(baseUrl);
     } catch {
       return [];
     }
+    const baseOrigin = baseParsed.origin;
 
-    const rawCandidates: Array<{ href: string; text?: string }> = [];
+    const rawCandidates: Array<{
+      href: string;
+      text?: string;
+      inTableRow?: boolean;
+      inTableHeader?: boolean;
+    }> = [];
+
     if (typeof htmlOrHrefs === 'string') {
       const $ = cheerio.load(htmlOrHrefs);
       $('a[href], [data-href], [data-url]').each((_, el) => {
         const href =
           $(el).attr('href') || $(el).attr('data-href') || $(el).attr('data-url') || '';
-        const text = $(el).text().trim();
-        if (href) rawCandidates.push({ href, text });
+        const text = $(el).text().trim().replace(/\s+/g, ' ');
+        const inTableHeader = $(el).closest('thead, th').length > 0;
+        const inTableRow = !inTableHeader && $(el).closest('table tbody, table tr td').length > 0;
+        if (href) rawCandidates.push({ href, text, inTableRow, inTableHeader });
       });
     } else if (Array.isArray(htmlOrHrefs)) {
       rawCandidates.push(...htmlOrHrefs);
@@ -1108,13 +1189,20 @@ export class ScraperService {
 
     const blockedPathPattern =
       /(?:^|\/)(logout|logoff|signout|sign-out|sair|desconectar|encerrar|login|signin|sign-in|entrar|forgot-password|reset-password)(?:$|\/|\?)/i;
+    const blockedBinaryViewerPattern =
+      /\/(?:download|exportar|imprimir)(?:$|\/|\?)|\/(?:documento|anexo|arquivo)s?\/\d+(?:\/(?:visualizar|download|stream|raw))?(?:$|\/|\?)/i;
+    const blockedBinaryLabelPattern = /\b(?:baixar\s+pdf|download\s+pdf|abrir\s+pdf)\b|\(\s*pdf\s*\)\s*$/i;
     const blockedQueryPattern = /(?:\?|&)(action|do|cmd)=(logout|logoff|sair|delete|remove|excluir)/i;
-    const blockedTextPattern = /^\s*(sair|logout|log\s*off|sign\s*out|desconectar|encerrar\s+sess[aã]o|excluir|deletar)\s*$/i;
+    const sortOnlyQueryPattern = /(?:\?|&)ordem_sla=/i;
+    const blockedTextPattern =
+      /^\s*(sair|logout|log\s*off|sign\s*out|desconectar|encerrar\s+sess[aã]o|excluir|deletar)\s*$/i;
     const assetExtPattern =
       /\.(?:png|jpe?g|gif|webp|svg|ico|css|js|mjs|map|woff2?|ttf|eot|otf|pdf|zip|rar|7z|tar|gz|mp4|mp3|wav|avi|mov|xml|json)(?:$|\?)/i;
 
-    const discovered: string[] = [];
-    const seen = new Set<string>();
+    const byUrl = new Map<
+      string,
+      { url: string; label: string; origin: 'TABLE_LINK' | 'INTERNAL_LINK'; isQueryVariant: boolean }
+    >();
 
     for (const item of rawCandidates) {
       const rawHref = String(item.href || '').trim();
@@ -1125,7 +1213,9 @@ export class ScraperService {
       ) {
         continue;
       }
-      if (item.text && blockedTextPattern.test(item.text)) {
+      if (item.inTableHeader) continue;
+      const cleanLabel = String(item.text || '').trim().replace(/\s+/g, ' ');
+      if (cleanLabel && (blockedTextPattern.test(cleanLabel) || blockedBinaryLabelPattern.test(cleanLabel))) {
         continue;
       }
 
@@ -1141,16 +1231,52 @@ export class ScraperService {
       if (assetExtPattern.test(resolved.pathname)) continue;
       if (/^\/api(?:\/|$)/i.test(resolved.pathname)) continue;
       if (blockedPathPattern.test(resolved.pathname)) continue;
+      if (blockedBinaryViewerPattern.test(resolved.pathname)) continue;
       if (blockedQueryPattern.test(resolved.search)) continue;
+      if (sortOnlyQueryPattern.test(resolved.search)) continue;
 
       const normalized = this.normalizeCrawlUrl(resolved.toString());
-      if (!seen.has(normalized)) {
-        seen.add(normalized);
-        discovered.push(normalized);
+      const isQueryVariant =
+        resolved.pathname === baseParsed.pathname && Boolean(resolved.search);
+      const linkOrigin: 'TABLE_LINK' | 'INTERNAL_LINK' = item.inTableRow
+        ? 'TABLE_LINK'
+        : 'INTERNAL_LINK';
+
+      const existing = byUrl.get(normalized);
+      if (!existing) {
+        byUrl.set(normalized, {
+          url: normalized,
+          label: cleanLabel || resolved.pathname,
+          origin: linkOrigin,
+          isQueryVariant,
+        });
+      } else if (linkOrigin === 'TABLE_LINK' && existing.origin !== 'TABLE_LINK') {
+        existing.origin = 'TABLE_LINK';
+        if (cleanLabel) existing.label = cleanLabel;
       }
     }
 
-    return discovered;
+    const items = Array.from(byUrl.values());
+    // Ordena: 1º Links de linhas de tabela (TABLE_LINK), 2º Rotas de path distinto, 3º Variantes de filtro por query string
+    items.sort((a, b) => {
+      const score = (x: typeof a) =>
+        x.origin === 'TABLE_LINK' ? 0 : !x.isQueryVariant ? 1 : 2;
+      return score(a) - score(b);
+    });
+    return items;
+  }
+
+  /**
+   * Descobre rotas internas da mesma origem (same-origin) para varredura pós-login,
+   * filtrando rotas destrutivas/encerramento de sessão (/logout, /sair, /delete), telas de login e assets binários.
+   */
+  public static discoverSameOriginInternalLinks(
+    baseUrl: string,
+    htmlOrHrefs:
+      | string
+      | Array<{ href: string; text?: string; inTableRow?: boolean; inTableHeader?: boolean }>
+  ): string[] {
+    return this.discoverPrioritizedInternalLinks(baseUrl, htmlOrHrefs).map((item) => item.url);
   }
 
   /**
@@ -1165,11 +1291,35 @@ export class ScraperService {
       authSuccess?: boolean;
       loginDetected?: boolean;
       authenticatedUrl?: string;
+      confirmationsClicked?: ConfirmationActionInfo[];
     }
   ): ScrapeResult {
     if (pages.length === 0) {
       return this.processHtml(targetUrl, '', mode, undefined, authMeta);
     }
+
+    const scrapedPages: ScrapedPageUnit[] = pages.map(({ result, info }, idx) => {
+      const cleanMd = result.cleanMarkdown.trim();
+      const pageHash = crypto.createHash('sha256').update(cleanMd, 'utf8').digest('hex');
+      const pageTags =
+        result.detectedTags && result.detectedTags.length > 0
+          ? result.detectedTags
+          : this.detectRegulatoryTags(cleanMd, '');
+      info.detectedTags = pageTags;
+      info.contentHash = pageHash;
+      return {
+        step: info.step || idx + 1,
+        url: info.url,
+        title: info.title || result.title,
+        origin: info.origin,
+        linkLabel: info.linkLabel,
+        contentHash: pageHash,
+        rawHtmlLength: result.rawHtmlLength,
+        cleanMarkdown: cleanMd,
+        detectedTags: pageTags,
+        extractedEntities: result.extractedEntities,
+      };
+    });
 
     const navigatedPages = pages.map((p) => p.info);
     if (pages.length === 1) {
@@ -1181,14 +1331,24 @@ export class ScraperService {
         loginDetected: authMeta?.loginDetected ?? single.loginDetected,
         authenticatedUrl: authMeta?.authenticatedUrl || pages[0].info.url,
         navigatedPages,
+        scrapedPages,
+        confirmationsClicked: authMeta?.confirmationsClicked,
       };
     }
 
     const primaryTitle = pages[0].result.title || 'Portal Auditado';
     const sections = pages.map(({ result, info }, idx) => {
+      const originLabel =
+        info.origin === 'TABLE_LINK'
+          ? 'Link de Tabela'
+          : info.origin === 'CONFIRMATION_BUTTON'
+          ? 'Pós-Botão de Confirmação'
+          : info.origin === 'POST_LOGIN'
+          ? 'Entrada Pós-Login'
+          : 'Rota Interna';
       return [
         `## [Página Auditada ${idx + 1}/${pages.length}] ${info.title}`,
-        `URL Navegada: ${info.url}`,
+        `URL Navegada: ${info.url} | Origem: ${originLabel}${info.linkLabel ? ` (${info.linkLabel})` : ''} | Tags da Página: [${(info.detectedTags || result.detectedTags || []).join(', ')}]`,
         '',
         result.cleanMarkdown.trim(),
       ].join('\n');
@@ -1247,6 +1407,8 @@ export class ScraperService {
       loginDetected: authMeta?.loginDetected,
       authenticatedUrl: authMeta?.authenticatedUrl || pages[0].info.url,
       navigatedPages,
+      scrapedPages,
+      confirmationsClicked: authMeta?.confirmationsClicked,
     };
   }
 
@@ -1474,6 +1636,39 @@ export class ScraperService {
     // Importação dinâmica para evitar travar se puppeteer não estiver em ambiente headless restrito
     let browser: any = null;
     let safeProxy: Awaited<ReturnType<typeof startSafeScrapingProxy>> | null = null;
+    const closeBrowserAndProxy = async (): Promise<void> => {
+      if (browser) {
+        const b = browser;
+        browser = null;
+        try {
+          await Promise.race([
+            Promise.resolve(b.close()),
+            new Promise<void>((resolve) => {
+              const t = setTimeout(() => {
+                try {
+                  b.process?.()?.kill?.('SIGKILL');
+                } catch {
+                  // Ignora falha ao forçar kill do Chromium
+                }
+                resolve();
+              }, 5000);
+              t.unref?.();
+            }),
+          ]);
+        } catch {
+          try {
+            b.process?.()?.kill?.('SIGKILL');
+          } catch {
+            // Ignora falha ao forçar kill do Chromium
+          }
+        }
+      }
+      if (safeProxy) {
+        const sp = safeProxy;
+        safeProxy = null;
+        await sp.close().catch(() => {});
+      }
+    };
     try {
       const puppeteerModule = await import('puppeteer');
       const puppeteer = puppeteerModule.default || puppeteerModule;
@@ -1500,31 +1695,20 @@ export class ScraperService {
       await page.setUserAgent(DEFAULT_BROWSER_HEADERS['User-Agent']);
       await page.setViewport({ width: 1280, height: 800 });
 
-      // Suporte à autenticação HTTP Basic/Digest autorizada
-      if (auth?.username && auth?.password) {
-        await page.authenticate({ username: auth.username, password: auth.password });
-      }
-
-      // Otimização e Segurança anti-SSRF: intercepta e valida todas as requisições subjacentes
-      await page.setRequestInterception(true);
-      page.on('request', (req: any) => {
-        void (async () => {
-          const reqUrl = req.url();
-          const urlCheck = await validateSafeUrlAsync(reqUrl);
-          if (!urlCheck.safe || ['font', 'media'].includes(req.resourceType())) {
-            await req.abort();
-            return;
-          }
-          await req.continue();
-        })().catch((error) => {
-          console.warn(`[Puppeteer] Requisição bloqueada após falha de validação: ${error.message}`);
-          void req.abort();
-        });
-      });
-
+      // NOTA ARQUITETURAL: todo o tráfego de rede passa obrigatoriamente pelo safeScrapingProxy
+      // (--proxy-server=http://127.0.0.1:${safeProxy.port}, --proxy-bypass-list=<-loopback>), que já valida
+      // anti-SSRF + DNS Rebinding em nível de socket. Evitamos habilitar page.setRequestInterception + page.authenticate
+      // simultaneamente antes do 1º goto para não travar o pipeline CDP Fetch sobre proxy HTTP (causador de 502).
       const initialStepStart = Date.now();
-      const initialGotoResp = await page.goto(url, { waitUntil: 'networkidle2', timeout: 25000 });
+      let initialGotoResp = await page.goto(url, { waitUntil: 'networkidle2', timeout: 25000 });
       let currentStatusCode = initialGotoResp?.status?.() || 200;
+
+      // Suporte sob demanda à autenticação HTTP Basic/Digest (somente se o servidor responder HTTP 401)
+      if (currentStatusCode === 401 && auth?.username && auth?.password) {
+        await page.authenticate({ username: auth.username, password: auth.password });
+        initialGotoResp = await page.goto(url, { waitUntil: 'networkidle2', timeout: 25000 });
+        currentStatusCode = initialGotoResp?.status?.() || 200;
+      }
 
       // Se houver credenciais e formulário web de login for detectado, realiza login e aguarda
       let authSuccess = false;
@@ -1533,6 +1717,17 @@ export class ScraperService {
       let authenticatedEntryUrl = page.url();
 
       if (auth?.username && auth?.password) {
+        if (currentStatusCode >= 400) {
+          authErrorReason = `Servidor retornou HTTP ${currentStatusCode} ao carregar ${url}`;
+          await this.emitTelemetryEvent({
+            type: 'AUTH_FAILED',
+            loginUrl: url,
+            username: auth.username,
+            reason: authErrorReason,
+            engine: 'PUPPETEER',
+            timestamp: new Date().toISOString(),
+          });
+        } else {
         try {
           const passwordInput = await page.$('input[type="password"]');
           if (passwordInput) {
@@ -1779,10 +1974,26 @@ export class ScraperService {
             timestamp: new Date().toISOString(),
           });
         }
+        }
       }
 
-      // Helper para extrair links renderizados no DOM atual (menus SPA, sidebars, navbars, âncoras)
-      const extractDomLinks = async (): Promise<Array<{ href: string; text?: string }>> => {
+      // Expande elementos <details> recolhidos para expor conteúdo técnico de leitura sem submeter formulários
+      const expandReadOnlyAccordions = async (): Promise<void> => {
+        await page
+          .evaluate(() => {
+            const doc = (globalThis as any).document;
+            if (!doc) return;
+            Array.from(doc.querySelectorAll('details')).forEach((d: any) => {
+              d.open = true;
+            });
+          })
+          .catch(() => {});
+      };
+
+      // Extrai links renderizados no DOM classificando links de linhas de tabelas (TABLE_LINK) vs menus/rotas comuns
+      const extractDomLinks = async (): Promise<
+        Array<{ href: string; text?: string; inTableRow?: boolean; inTableHeader?: boolean }>
+      > => {
         return await page
           .evaluate(() => {
             const doc = (globalThis as any).document;
@@ -1790,20 +2001,235 @@ export class ScraperService {
             const elements = Array.from(
               doc.querySelectorAll('a[href], [data-href], [data-url], [role="menuitem"][href]')
             ) as any[];
-            return elements.map((el) => ({
-              href: String(
-                el.getAttribute('href') ||
-                  el.getAttribute('data-href') ||
-                  el.getAttribute('data-url') ||
-                  el.href ||
-                  ''
-              ).trim(),
-              text: String(el.innerText || el.textContent || '').trim(),
-            }));
+            return elements.map((el) => {
+              const inTableHeader = Boolean(el.closest('thead, th'));
+              const inTableRow =
+                !inTableHeader &&
+                Boolean(el.closest('table tbody, table tr td, [role="row"] [role="cell"]'));
+              return {
+                href: String(
+                  el.getAttribute('href') ||
+                    el.getAttribute('data-href') ||
+                    el.getAttribute('data-url') ||
+                    el.href ||
+                    ''
+                ).trim(),
+                text: String(el.innerText || el.textContent || '')
+                  .trim()
+                  .replace(/\s+/g, ' '),
+                inTableRow,
+                inTableHeader,
+              };
+            });
           })
           .catch(() => []);
       };
 
+      // Detecta e clica em botões de confirmação / termos de ciência / modais de aceite (ex.: /termo "Aceitar e continuar"),
+      // marcando checkboxes de aceite obrigatórios e bloqueando estritamente botões destrutivos ou de mutação de negócio.
+      const confirmationsClicked: ConfirmationActionInfo[] = [];
+      const clickConfirmationGateIfPresent = async (): Promise<{
+        clicked: boolean;
+        buttonText?: string;
+        fromUrl?: string;
+        toUrl?: string;
+        navigatedOrChanged?: boolean;
+      }> => {
+        const fromUrl = page.url();
+        const beforeHtmlSig = await page
+          .evaluate(() => {
+            const doc = (globalThis as any).document;
+            return `${doc?.title || ''}|${(doc?.body?.innerText || '').length}`;
+          })
+          .catch(() => '');
+
+        const gateMeta = await page
+          .evaluate(() => {
+            const g = globalThis as any;
+            const doc = g.document;
+            const win = g.window;
+            if (!doc) return null;
+
+            const allowBtnRegex =
+              /(aceitar|concordo|confirmar\s+(acesso|ci[eê]ncia|leitura|termos|uso)|estou\s+ciente|li\s+e\s+aceito|entendi\s+e\s+continuar|prosseguir)/i;
+            const denyBtnRegex =
+              /(n[aã]o\s+aceit|recusar|negar|cancelar|voltar|fechar|sair|logout|excluir|deletar|remover|finalizar|salvar|alterar|corrigir|importar|sincronizar|assumir|revisar|conferir|protocolo|buscar|filtrar|pesquisar)/i;
+            const denyActionRegex =
+              /\/(sair|logout|logoff|finalizar|alterar|corrigir|sincronizar|assumir|revisar|conferir|protocolo|delete|excluir|remover)(?:$|\/|\?)/i;
+
+            const buttons = Array.from(
+              doc.querySelectorAll(
+                'button, input[type="submit"], input[type="button"], a[role="button"], [role="button"]'
+              )
+            ) as any[];
+
+            for (let idx = 0; idx < buttons.length; idx++) {
+              const btn = buttons[idx];
+              const style = win?.getComputedStyle ? win.getComputedStyle(btn) : null;
+              if (style && (style.display === 'none' || style.visibility === 'hidden')) continue;
+
+              const label = String(btn.innerText || btn.value || btn.textContent || '')
+                .trim()
+                .replace(/\s+/g, ' ');
+              if (!label || label.length > 80) continue;
+              if (denyBtnRegex.test(label)) continue;
+
+              const form = btn.closest('form');
+              const formAction = String(
+                btn.getAttribute('formaction') || (form ? form.getAttribute('action') : '') || ''
+              );
+              if (formAction && denyActionRegex.test(formAction)) continue;
+
+              if (allowBtnRegex.test(label)) {
+                const scope = form || btn.closest('.modal, .card, section, main') || doc;
+                const checkboxes = Array.from(
+                  scope.querySelectorAll('input[type="checkbox"]')
+                ) as any[];
+                const checkedLabels: string[] = [];
+                for (let cIdx = 0; cIdx < checkboxes.length; cIdx++) {
+                  const cb = checkboxes[cIdx];
+                  const parentLabel = cb.closest('label');
+                  const cbId = cb.getAttribute('id');
+                  const forLabel = cbId ? doc.querySelector('label[for="' + cbId + '"]') : null;
+                  const cbLabel = String(
+                    (parentLabel ? parentLabel.innerText : '') ||
+                      (forLabel ? forLabel.innerText : '') ||
+                      cb.getAttribute('name') ||
+                      'aceite-' + String(cIdx + 1)
+                  )
+                    .trim()
+                    .replace(/\s+/g, ' ');
+                  if (!cb.checked) {
+                    cb.setAttribute('data-conformia-confirm-cb', String(cIdx));
+                    checkedLabels.push(cbLabel);
+                  }
+                }
+                btn.disabled = false;
+                btn.setAttribute('data-conformia-confirm-target', String(idx));
+                return { idx: String(idx), label, checkedLabels };
+              }
+            }
+            return null;
+          })
+          .catch((evalErr: any) => {
+            console.warn(`[Puppeteer] Erro ao inspecionar gate de confirmação: ${evalErr.message}`);
+            return null;
+          });
+
+        if (!gateMeta) return { clicked: false };
+
+        try {
+          // 1. Marca checkboxes de ciência/aceite ANTES de clicar no botão de confirmação
+          const cbs = await page.$$('[data-conformia-confirm-cb]');
+          for (const cb of cbs) {
+            await cb.click().catch(() => {});
+            await page
+              .evaluate((el: any) => {
+                const Ev = (globalThis as any).Event;
+                if (!el.checked) el.checked = true;
+                el.dispatchEvent(new Ev('input', { bubbles: true }));
+                el.dispatchEvent(new Ev('change', { bubbles: true }));
+              }, cb)
+              .catch(() => {});
+          }
+
+          const targetBtn = await page.$(
+            `[data-conformia-confirm-target="${gateMeta.idx}"]`
+          );
+          if (!targetBtn) return { clicked: false };
+
+          console.log(
+            `✅ [Puppeteer] [CONFIRMATION_CLICK] Acionando botão de confirmação "${gateMeta.label}" em ${fromUrl}`
+          );
+
+          // Monitora eventual resposta JSON com redirect (ex.: POST /api/termo -> { ok: true, redirect: "/" })
+          let confirmApiRedirect: string | undefined;
+          const onConfirmResponse = async (res: any) => {
+            try {
+              if ((res.request?.()?.method?.() || 'GET') === 'POST') {
+                const ct = String(res.headers?.()?.['content-type'] || '').toLowerCase();
+                if (ct.includes('application/json')) {
+                  const data = await res.json().catch(() => null);
+                  if (data && data.ok && typeof data.redirect === 'string') {
+                    confirmApiRedirect = data.redirect;
+                  }
+                }
+              }
+            } catch {
+              // Ignora
+            }
+          };
+          page.on('response', onConfirmResponse);
+
+          const waitConfirm = Promise.race([
+            page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 15000 }).catch(() => null),
+            page
+              .waitForFunction(
+                (prevUrl: string) => (globalThis as any).window.location.href !== prevUrl,
+                { timeout: 10000 },
+                fromUrl
+              )
+              .catch(() => null),
+          ]);
+
+          await Promise.all([waitConfirm, targetBtn.click()]);
+          if (typeof page.waitForNetworkIdle === 'function') {
+            await page.waitForNetworkIdle({ idleTime: 600, timeout: 8000 }).catch(() => {});
+          } else {
+            await new Promise((r) => setTimeout(r, 800));
+          }
+          page.off?.('response', onConfirmResponse);
+
+          if (confirmApiRedirect && page.url() === fromUrl) {
+            const nextDest = new URL(confirmApiRedirect, fromUrl).toString();
+            const safeDest = await validateSafeUrlAsync(nextDest);
+            if (safeDest.safe) {
+              await page.goto(nextDest, { waitUntil: 'networkidle2', timeout: 15000 }).catch(() => null);
+            }
+          }
+
+          const toUrl = page.url();
+          const afterHtmlSig = await page
+            .evaluate(() => {
+              const doc = (globalThis as any).document;
+              return `${doc?.title || ''}|${(doc?.body?.innerText || '').length}`;
+            })
+            .catch(() => '');
+
+          const actionInfo: ConfirmationActionInfo = {
+            fromUrl,
+            toUrl,
+            buttonText: gateMeta.label,
+            checkboxesChecked: gateMeta.checkedLabels,
+            timestamp: new Date().toISOString(),
+          };
+          confirmationsClicked.push(actionInfo);
+
+          await this.emitTelemetryEvent({
+            type: 'CONFIRMATION_CLICK',
+            fromUrl,
+            toUrl,
+            buttonText: gateMeta.label,
+            checkboxesChecked: gateMeta.checkedLabels,
+            timestamp: actionInfo.timestamp,
+          });
+
+          return {
+            clicked: true,
+            buttonText: gateMeta.label,
+            fromUrl,
+            toUrl,
+            navigatedOrChanged: toUrl !== fromUrl || afterHtmlSig !== beforeHtmlSig,
+          };
+        } catch (confirmErr: any) {
+          console.warn(
+            `⚠️ [Puppeteer] Falha ao clicar botão de confirmação "${gateMeta.label}": ${confirmErr.message}`
+          );
+          return { clicked: false };
+        }
+      };
+
+      await expandReadOnlyAccordions();
       const landingUrl = page.url();
       const landingHtml = await page.content();
       const landingResult = this.processHtml(landingUrl, landingHtml, 'PUPPETEER', undefined, {
@@ -1820,6 +2246,7 @@ export class ScraperService {
           statusCode: currentStatusCode,
           charsExtracted: landingResult.cleanMarkdown.length,
           linksDiscovered: 0,
+          origin: 'INITIAL',
           durationMs: Date.now() - initialStepStart,
         };
         await this.emitTelemetryEvent({
@@ -1831,14 +2258,14 @@ export class ScraperService {
           statusCode: singleInfo.statusCode,
           charsExtracted: singleInfo.charsExtracted,
           linksDiscovered: 0,
+          origin: 'INITIAL',
           durationMs: singleInfo.durationMs,
           authenticated: false,
           engine: 'PUPPETEER',
           timestamp: new Date().toISOString(),
         });
 
-        await browser.close();
-        await safeProxy.close();
+        await closeBrowserAndProxy();
         return {
           ...landingResult,
           url,
@@ -1847,51 +2274,97 @@ export class ScraperService {
         };
       }
 
-      // 2. Varredura multipágina pós-login: navega pelas páginas internas da URL alvo mantendo os cookies/tokens da sessão!
+      // 2. Varredura multipágina pós-login com suporte a:
+      //    a) Clique automático em botões de confirmação/termos (ex.: /termo -> /)
+      //    b) Clique prioritário em todos os links de linhas de tabelas (ex.: /caso/22, /caso/20, ...)
+      //    c) Registro detalhado na Telemetria de cada tela varrida!
+      type QueuedRoute = {
+        url: string;
+        label: string;
+        origin: NavigationOrigin;
+        isQueryVariant?: boolean;
+      };
+
       const visited = new Set<string>([
         this.normalizeCrawlUrl(url),
         this.normalizeCrawlUrl(landingUrl),
       ]);
+      const queue: QueuedRoute[] = [];
+      const collectedPages: Array<{ result: ScrapeResult; info: NavigatedPageInfo }> = [];
 
-      const domLinksOnLanding = await extractDomLinks();
-      const discoveredFromLanding = this.discoverSameOriginInternalLinks(
-        landingUrl,
-        domLinksOnLanding
-      );
+      const enqueueLinksFromCurrentDom = async (currentPageUrl: string, currentTitle: string) => {
+        const domLinks = await extractDomLinks();
+        const prioritized = this.discoverPrioritizedInternalLinks(currentPageUrl, domLinks);
+        const newTableLinks: Array<{ url: string; label: string }> = [];
+        let newlyQueued = 0;
 
-      // Prioriza rotas internas autenticadas antes da landing pública raiz ('/')
-      try {
-        const originRoot = this.normalizeCrawlUrl(new URL('/', landingUrl).toString());
-        const rootIdx = discoveredFromLanding.indexOf(originRoot);
-        if (rootIdx > -1 && discoveredFromLanding.length > 1) {
-          discoveredFromLanding.splice(rootIdx, 1);
-          discoveredFromLanding.push(originRoot);
+        for (const item of prioritized) {
+          if (visited.has(item.url)) continue;
+          if (collectedPages.length + 1 + queue.length >= MAX_AUTHENTICATED_CRAWL_PAGES) {
+            // Se a fila atingiu o teto, permite que TABLE_LINK ou nova tela de path distinto substitua filtros de query (?card=...)
+            if (item.origin === 'TABLE_LINK' || !item.isQueryVariant) {
+              const queryIdx = queue.findIndex((q) => q.isQueryVariant);
+              if (queryIdx !== -1) {
+                queue.splice(queryIdx, 1);
+              } else {
+                continue;
+              }
+            } else {
+              continue;
+            }
+          }
+          visited.add(item.url);
+          const entry: QueuedRoute = {
+            url: item.url,
+            label: item.label,
+            origin: item.origin,
+            isQueryVariant: item.isQueryVariant,
+          };
+          if (item.origin === 'TABLE_LINK') {
+            const insertIdx = queue.findIndex(
+              (q) => q.origin !== 'CONFIRMATION_BUTTON' && q.origin !== 'TABLE_LINK'
+            );
+            if (insertIdx === -1) queue.push(entry);
+            else queue.splice(insertIdx, 0, entry);
+            newTableLinks.push({ url: item.url, label: item.label });
+          } else if (!item.isQueryVariant) {
+            const insertIdx = queue.findIndex((q) => Boolean(q.isQueryVariant));
+            if (insertIdx === -1) queue.push(entry);
+            else queue.splice(insertIdx, 0, entry);
+          } else {
+            queue.push(entry);
+          }
+          newlyQueued++;
         }
-      } catch {
-        // Ignora URL inválida
-      }
 
-      const queue: string[] = [];
-      for (const link of discoveredFromLanding) {
-        if (!visited.has(link) && 1 + queue.length < MAX_AUTHENTICATED_CRAWL_PAGES) {
-          visited.add(link);
-          queue.push(link);
+        if (newTableLinks.length > 0) {
+          await this.emitTelemetryEvent({
+            type: 'TABLE_LINKS_DISCOVERED',
+            pageUrl: currentPageUrl,
+            pageTitle: currentTitle,
+            tableLinks: newTableLinks,
+            timestamp: new Date().toISOString(),
+          });
         }
-      }
 
+        return { newlyQueued, tableLinksCount: newTableLinks.length };
+      };
+
+      // Registra a Tela #1 (entrada pós-login, ex.: /termo ou /painel)
+      const landingLinksMeta = await enqueueLinksFromCurrentDom(landingUrl, landingResult.title);
       const landingInfo: NavigatedPageInfo = {
         step: 1,
         url: landingUrl,
         title: landingResult.title,
         statusCode: currentStatusCode,
         charsExtracted: landingResult.cleanMarkdown.length,
-        linksDiscovered: queue.length,
+        linksDiscovered: landingLinksMeta.newlyQueued,
+        tableLinksCount: landingLinksMeta.tableLinksCount,
+        origin: loginDetected ? 'POST_LOGIN' : 'INITIAL',
+        detectedTags: landingResult.detectedTags,
         durationMs: Date.now() - initialStepStart,
       };
-
-      const collectedPages: Array<{ result: ScrapeResult; info: NavigatedPageInfo }> = [
-        { result: landingResult, info: landingInfo },
-      ];
+      collectedPages.push({ result: landingResult, info: landingInfo });
 
       await this.emitTelemetryEvent({
         type: 'PAGE_NAVIGATION',
@@ -1902,14 +2375,84 @@ export class ScraperService {
         statusCode: landingInfo.statusCode,
         charsExtracted: landingInfo.charsExtracted,
         linksDiscovered: landingInfo.linksDiscovered,
+        tableLinksCount: landingInfo.tableLinksCount,
+        origin: landingInfo.origin,
+        detectedTags: landingResult.detectedTags,
         durationMs: landingInfo.durationMs,
         authenticated: true,
         engine: 'PUPPETEER',
         timestamp: new Date().toISOString(),
       });
 
+      // Verifica na Tela #1 se há botão de confirmação/termo (ex.: "Aceitar e continuar" em /termo)
+      const gateOnLanding = await clickConfirmationGateIfPresent();
+      if (gateOnLanding.clicked && gateOnLanding.toUrl) {
+        landingInfo.confirmationClicked = gateOnLanding.buttonText;
+        const postConfirmStart = Date.now();
+        await expandReadOnlyAccordions();
+        const postConfirmUrl = page.url();
+        const normPostConfirm = this.normalizeCrawlUrl(postConfirmUrl);
+        visited.add(normPostConfirm);
+        // Remove da fila se o link raiz '/' já havia sido enfileirado antes do aceite do termo
+        const existingQueueIdx = queue.findIndex((q) => q.url === normPostConfirm);
+        if (existingQueueIdx !== -1) {
+          queue.splice(existingQueueIdx, 1);
+        }
+        authenticatedEntryUrl = postConfirmUrl;
+
+        const postConfirmHtml = await page.content();
+        const postConfirmResult = this.processHtml(
+          postConfirmUrl,
+          postConfirmHtml,
+          'PUPPETEER',
+          undefined,
+          { authSuccess: true, loginDetected }
+        );
+
+        const postConfirmLinksMeta = await enqueueLinksFromCurrentDom(
+          postConfirmUrl,
+          postConfirmResult.title
+        );
+        const stepNum = collectedPages.length + 1;
+        const postConfirmInfo: NavigatedPageInfo = {
+          step: stepNum,
+          url: postConfirmUrl,
+          title: postConfirmResult.title,
+          statusCode: 200,
+          charsExtracted: postConfirmResult.cleanMarkdown.length,
+          linksDiscovered: postConfirmLinksMeta.newlyQueued,
+          tableLinksCount: postConfirmLinksMeta.tableLinksCount,
+          origin: 'CONFIRMATION_BUTTON',
+          linkLabel: gateOnLanding.buttonText,
+          detectedTags: postConfirmResult.detectedTags,
+          durationMs: Date.now() - postConfirmStart,
+        };
+        collectedPages.push({ result: postConfirmResult, info: postConfirmInfo });
+
+        await this.emitTelemetryEvent({
+          type: 'PAGE_NAVIGATION',
+          step: stepNum,
+          totalQueued: collectedPages.length + queue.length,
+          url: postConfirmUrl,
+          title: postConfirmResult.title,
+          statusCode: 200,
+          charsExtracted: postConfirmInfo.charsExtracted,
+          linksDiscovered: postConfirmInfo.linksDiscovered,
+          tableLinksCount: postConfirmInfo.tableLinksCount,
+          origin: 'CONFIRMATION_BUTTON',
+          linkLabel: gateOnLanding.buttonText,
+          detectedTags: postConfirmResult.detectedTags,
+          durationMs: postConfirmInfo.durationMs,
+          authenticated: true,
+          engine: 'PUPPETEER',
+          timestamp: new Date().toISOString(),
+        });
+      }
+
+      // 3. Percorre a fila priorizada (1º Links de Tabelas -> 2º Rotas Internas -> 3º Filtros)
       while (queue.length > 0 && collectedPages.length < MAX_AUTHENTICATED_CRAWL_PAGES) {
-        const nextUrl = queue.shift()!;
+        const nextItem = queue.shift()!;
+        const nextUrl = nextItem.url;
         const stepStart = Date.now();
 
         const safeCheck = await validateSafeUrlAsync(nextUrl);
@@ -1925,14 +2468,37 @@ export class ScraperService {
 
         try {
           console.log(
-            `🧭 [Puppeteer] [NAVIGATION] Varrendo página autenticada [${collectedPages.length + 1}/${collectedPages.length + 1 + queue.length}]: ${nextUrl}`
+            `🧭 [Puppeteer] [NAVIGATION] Varrendo tela [${collectedPages.length + 1}/${collectedPages.length + 1 + queue.length}] (${nextItem.origin}): ${nextUrl}`
           );
-          const subResp = await page.goto(nextUrl, {
-            waitUntil: 'networkidle2',
-            timeout: 20000,
-          });
+          let subResp: any = null;
+          try {
+            subResp = await page.goto(nextUrl, {
+              waitUntil: 'networkidle2',
+              timeout: 20000,
+            });
+          } catch (gotoErr: any) {
+            // Se o timeout de networkidle2 ocorreu mas o DOM da subpágina já carregou, aproveita a renderização obtida
+            const landedOnTarget =
+              this.normalizeCrawlUrl(page.url()) === this.normalizeCrawlUrl(nextUrl);
+            if (!landedOnTarget) {
+              throw gotoErr;
+            }
+          }
           if (typeof page.waitForNetworkIdle === 'function') {
             await page.waitForNetworkIdle({ idleTime: 400, timeout: 4000 }).catch(() => {});
+          }
+
+          const respContentType = String(
+            subResp?.headers?.()?.['content-type'] || ''
+          ).toLowerCase();
+          if (respContentType.includes('application/pdf') || respContentType.includes('octet-stream')) {
+            await this.emitTelemetryEvent({
+              type: 'NAVIGATION_WARN',
+              url: nextUrl,
+              reason: `Stream binário (${respContentType}) ignorado na varredura HTML`,
+              timestamp: new Date().toISOString(),
+            });
+            continue;
           }
 
           const finalSubUrl = page.url();
@@ -1962,34 +2528,42 @@ export class ScraperService {
             continue;
           }
 
-          const subHtml = await page.content();
-          const subResult = this.processHtml(finalSubUrl, subHtml, 'PUPPETEER', undefined, {
+          await expandReadOnlyAccordions();
+          let subHtml = await page.content();
+          let effectiveSubUrl = finalSubUrl;
+
+          // Se a subpágina também apresentar um modal/termo de confirmação bloqueante, clica e captura o conteúdo liberado
+          const subGate = await clickConfirmationGateIfPresent();
+          if (subGate.clicked && subGate.navigatedOrChanged) {
+            await expandReadOnlyAccordions();
+            effectiveSubUrl = page.url();
+            visited.add(this.normalizeCrawlUrl(effectiveSubUrl));
+            subHtml = await page.content();
+          }
+
+          const subResult = this.processHtml(effectiveSubUrl, subHtml, 'PUPPETEER', undefined, {
             authSuccess: true,
             loginDetected,
           });
 
-          const subDomLinks = await extractDomLinks();
-          const subDiscovered = this.discoverSameOriginInternalLinks(finalSubUrl, subDomLinks);
-          let newlyAdded = 0;
-          for (const candidate of subDiscovered) {
-            if (
-              !visited.has(candidate) &&
-              collectedPages.length + 1 + queue.length < MAX_AUTHENTICATED_CRAWL_PAGES
-            ) {
-              visited.add(candidate);
-              queue.push(candidate);
-              newlyAdded++;
-            }
-          }
+          const subLinksMeta = await enqueueLinksFromCurrentDom(
+            effectiveSubUrl,
+            subResult.title
+          );
 
           const stepNum = collectedPages.length + 1;
           const subInfo: NavigatedPageInfo = {
             step: stepNum,
-            url: finalSubUrl,
+            url: effectiveSubUrl,
             title: subResult.title,
             statusCode,
             charsExtracted: subResult.cleanMarkdown.length,
-            linksDiscovered: newlyAdded,
+            linksDiscovered: subLinksMeta.newlyQueued,
+            tableLinksCount: subLinksMeta.tableLinksCount,
+            origin: nextItem.origin,
+            linkLabel: nextItem.label,
+            detectedTags: subResult.detectedTags,
+            ...(subGate.clicked ? { confirmationClicked: subGate.buttonText } : {}),
             durationMs: Date.now() - stepStart,
           };
           collectedPages.push({ result: subResult, info: subInfo });
@@ -1998,11 +2572,15 @@ export class ScraperService {
             type: 'PAGE_NAVIGATION',
             step: stepNum,
             totalQueued: collectedPages.length + queue.length,
-            url: finalSubUrl,
+            url: effectiveSubUrl,
             title: subResult.title,
             statusCode,
             charsExtracted: subInfo.charsExtracted,
-            linksDiscovered: newlyAdded,
+            linksDiscovered: subInfo.linksDiscovered,
+            tableLinksCount: subInfo.tableLinksCount,
+            origin: nextItem.origin,
+            linkLabel: nextItem.label,
+            detectedTags: subResult.detectedTags,
             durationMs: subInfo.durationMs,
             authenticated: true,
             engine: 'PUPPETEER',
@@ -2019,13 +2597,13 @@ export class ScraperService {
         }
       }
 
-      await browser.close();
-      await safeProxy.close();
+      await closeBrowserAndProxy();
 
       const consolidated = this.consolidateMultiPageResults(url, collectedPages, 'PUPPETEER', {
         authSuccess,
         loginDetected,
         authenticatedUrl: authenticatedEntryUrl,
+        confirmationsClicked,
       });
 
       await this.emitTelemetryEvent({
@@ -2034,6 +2612,7 @@ export class ScraperService {
         authenticated: authSuccess,
         totalPagesVisited: collectedPages.length,
         navigatedPages: consolidated.navigatedPages || [],
+        confirmationsClicked,
         totalChars: consolidated.cleanMarkdown.length,
         engine: 'PUPPETEER',
         timestamp: new Date().toISOString(),
@@ -2041,8 +2620,7 @@ export class ScraperService {
 
       return consolidated;
     } catch (err: any) {
-      if (browser) await browser.close();
-      if (safeProxy) await safeProxy.close();
+      await closeBrowserAndProxy();
       if (err.message && err.message.includes('SSRF bloqueado')) {
         throw err;
       }
@@ -2178,9 +2756,26 @@ export class ScraperService {
         }
       });
 
+      // Definições, blocos de transcrição clínica e alertas regulatórios (<dt>/<dd>, <pre>, <blockquote>)
+      $('dl').each((_, dl) => {
+        $(dl)
+          .find('dt')
+          .each((__, dt) => {
+            const k = $(dt).text().trim().replace(/\s+/g, ' ');
+            const v = $(dt).next('dd').text().trim().replace(/\s+/g, ' ');
+            if (k && v) parts.push(`- **${k}**: ${v}\n`);
+          });
+      });
+      $('pre, blockquote').each((_, el) => {
+        const text = $(el).text().trim().replace(/\s+/g, ' ');
+        if (text.length > 15) {
+          parts.push(`${text}\n`);
+        }
+      });
+
       // Fallback para painéis/cards baseados em div/section quando há poucos <p>/<li>
-      if (parts.length <= 3) {
-        $('main section, article, .card-body, .alert, blockquote, dd').each((_, el) => {
+      if (parts.length <= 5) {
+        $('main section, article, .card-body, .card, .alert, dd').each((_, el) => {
           const text = $(el).text().trim().replace(/\s+/g, ' ');
           if (text.length > 15) {
             parts.push(`${text}\n`);
