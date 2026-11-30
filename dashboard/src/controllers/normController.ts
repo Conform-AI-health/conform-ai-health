@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
-import { prisma } from '../config/prisma.js';
+import { NormRepository, ReportRepository, ScrapedPageRepository } from '../repositories/index.js';
 import { NORMS_CATALOG } from '../data/normsCatalog.js';
 import { Role } from '@prisma/client';
 import { z } from 'zod';
@@ -73,18 +73,7 @@ export class NormController {
         return;
       }
 
-      const violations = await prisma.violation.findMany({
-        where: {
-          auditReport: { clientId },
-        },
-        select: {
-          normCode: true,
-          normArticle: true,
-          severity: true,
-          resolved: true,
-          createdAt: true,
-        },
-      });
+      const violations = await ReportRepository.findViolationsByClient(clientId);
 
       const activeRules = NORMS_CATALOG.map((norm) => {
         const matchingViolations = violations.filter(
@@ -117,13 +106,7 @@ export class NormController {
       // 1. Tenta agregação nativa do MongoDB para contagem e agrupamento de tags distintas
       let tags: Array<{ tag: string; count: number }> = [];
       try {
-        const results = (await prisma.norm.aggregateRaw({
-          pipeline: [
-            { $unwind: '$tags' },
-            { $group: { _id: '$tags', count: { $sum: 1 } } },
-            { $sort: { count: -1, _id: 1 } },
-          ],
-        })) as unknown as Array<{ _id: string; count: number }>;
+        const results = await NormRepository.aggregateTagCounts();
 
         if (Array.isArray(results) && results.length > 0) {
           tags = results
@@ -135,7 +118,7 @@ export class NormController {
         }
       } catch (aggErr) {
         // Fallback seguro usando findMany caso o driver não autorize aggregateRaw
-        const normsWithTags = await prisma.norm.findMany({
+        const normsWithTags = await NormRepository.findMany({
           select: { tags: true },
         });
         const counts = new Map<string, number>();
@@ -201,8 +184,8 @@ export class NormController {
       }
 
       const [total, norms] = await Promise.all([
-        prisma.norm.count({ where }),
-        prisma.norm.findMany({
+        NormRepository.count(where),
+        NormRepository.findMany({
           where,
           skip: (page - 1) * limit,
           take: limit,
@@ -233,7 +216,7 @@ export class NormController {
       // Enriquecimento com verificação física de chunks e embeddings para cada norma
       const normIds = norms.map((n) => n.id);
       const rawChunks = normIds.length > 0
-        ? await prisma.normChunk.findMany({
+        ? await NormRepository.findChunks({
             where: { normId: { in: normIds } },
             select: {
               id: true,
@@ -300,12 +283,12 @@ export class NormController {
   public static async getNormById(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const { normId } = req.params;
-      let norm = await prisma.norm.findFirst({
+      let norm = await NormRepository.findFirst({
         where: { normId },
       });
 
       if (!norm && isMongoObjectId.test(normId)) {
-        norm = await prisma.norm.findFirst({
+        norm = await NormRepository.findFirst({
           where: { id: normId },
         });
       }
@@ -332,13 +315,13 @@ export class NormController {
       const { normId } = req.params;
       const page = Math.max(1, parseInt(req.query.page as string, 10) || 1);
       const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string, 10) || 20));
-      let norm = await prisma.norm.findFirst({
+      let norm = await NormRepository.findFirst({
         where: { normId },
         select: { id: true },
       });
 
       if (!norm && isMongoObjectId.test(normId)) {
-        norm = await prisma.norm.findFirst({
+        norm = await NormRepository.findFirst({
           where: { id: normId },
           select: { id: true },
         });
@@ -355,8 +338,8 @@ export class NormController {
       const where = { normId: norm.id };
 
       const [total, chunks] = await Promise.all([
-        prisma.normChunk.count({ where }),
-        prisma.normChunk.findMany({
+        NormRepository.countChunks(where),
+        NormRepository.findChunks({
           where,
           skip: (page - 1) * limit,
           take: limit,
@@ -500,11 +483,11 @@ export class NormController {
   public static async getStatsSummary(_req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const [totalNorms, totalChunks, totalScrapedPages, vigentes, revogadas] = await Promise.all([
-        prisma.norm.count(),
-        prisma.normChunk.count(),
-        prisma.scrapedPage.count(),
-        prisma.norm.count({ where: { status: 'VIGENTE' } }),
-        prisma.norm.count({ where: { status: 'REVOGADA' } }),
+        NormRepository.count(),
+        NormRepository.countChunks(),
+        ScrapedPageRepository.count(),
+        NormRepository.count({ status: 'VIGENTE' }),
+        NormRepository.count({ status: 'REVOGADA' }),
       ]);
 
       res.status(200).json({
@@ -538,7 +521,7 @@ export class NormController {
         ? { OR: [{ id: rawNormId }, { normId: rawNormId }] }
         : { normId: rawNormId };
 
-      const norm = await prisma.norm.findFirst({
+      const norm = await NormRepository.findFirst({
         where: whereClause,
       });
 
@@ -578,7 +561,7 @@ export class NormController {
       const result = await OllamaTaxonomyService.inferTags(input, ollamaOptions);
 
       // 4. Persiste a alteração no MongoDB (Lógica --apply)
-      const updatedNorm = await prisma.norm.update({
+      const updatedNorm = await NormRepository.update({
         where: { id: norm.id },
         data: {
           tags: result.allTags,

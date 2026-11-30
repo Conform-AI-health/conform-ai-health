@@ -83,4 +83,22 @@ export class ClientRepository {
       orderBy: { createdAt: 'desc' },
     });
   }
+
+  public static async findIdentityCatalog(take: number) {
+    if (!prisma.client?.findMany) return [];
+    return prisma.client
+      .findMany({
+        select: {
+          id: true,
+          name: true,
+          tradeName: true,
+          crmResponsavel: true,
+          crmUf: true,
+          websiteUrl: true,
+          instagramHandle: true,
+        },
+        take,
+      })
+      .catch(() => []);
+  }
 }

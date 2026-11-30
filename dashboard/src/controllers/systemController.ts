@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
-import { prisma } from '../config/prisma.js';
+import { DatabaseRepository, ModelRepository, SystemLogRepository } from '../repositories/index.js';
 import { ReconciliationEngine } from '../services/reconciliationEngine.js';
 import { getRedisConnection, auditQueue } from '../config/redis.js';
 import { env } from '../config/env.js';
@@ -20,7 +20,7 @@ const testAiBodySchema = z.object({
 
 async function isSavedModelBaseUrl(modelId: string | undefined, baseUrl: string): Promise<boolean> {
   if (!modelId) return false;
-  const model = await prisma.aiModelConfig.findUnique({ where: { id: modelId }, select: { baseUrl: true } }).catch(() => null);
+  const model = await ModelRepository.findBaseUrl(modelId).catch(() => null);
   return !!model?.baseUrl && model.baseUrl.trim() === baseUrl;
 }
 
@@ -33,7 +33,7 @@ export class SystemController {
           dbStatus = 'TEST_MOCK_CONNECTED';
         } else {
           await Promise.race([
-            prisma.$runCommandRaw({ ping: 1 }),
+            DatabaseRepository.ping(),
             new Promise((_, reject) => setTimeout(() => reject(new Error('DB Timeout')), 1500)),
           ]);
         }
@@ -106,12 +106,10 @@ export class SystemController {
       const { provider } = toggleProviderSchema.parse(req.body);
       ReconciliationEngine.setActiveProvider(provider);
 
-      await prisma.systemLog.create({
-        data: {
-          level: 'INFO',
-          message: `Provedor de inteligência artificial alterado em runtime para ${provider}`,
-          module: 'SYSTEM_SETTINGS',
-        },
+      await SystemLogRepository.insert({
+        level: 'INFO',
+        message: `Provedor de inteligência artificial alterado em runtime para ${provider}`,
+        module: 'SYSTEM_SETTINGS',
       });
 
       res.status(200).json({
@@ -142,12 +140,10 @@ export class SystemController {
       }
       const result = await ReconciliationEngine.testModelResponse(prompt, targetModelId, customBaseUrl);
 
-      await prisma.systemLog.create({
-        data: {
-          level: result.status === 'OFFLINE' ? 'WARN' : 'INFO',
-          message: `Teste de conectividade do modelo IA (${result.provider}/${result.model}) concluído: ${result.status} em ${result.latencyMs}ms`,
-          module: 'AI_HEALTHCHECK',
-        },
+      await SystemLogRepository.insert({
+        level: result.status === 'OFFLINE' ? 'WARN' : 'INFO',
+        message: `Teste de conectividade do modelo IA (${result.provider}/${result.model}) concluído: ${result.status} em ${result.latencyMs}ms`,
+        module: 'AI_HEALTHCHECK',
       });
 
       res.status(200).json(result);
@@ -162,12 +158,8 @@ export class SystemController {
       const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 20));
 
       const [total, logs] = await Promise.all([
-        prisma.systemLog.count(),
-        prisma.systemLog.findMany({
-          skip: (page - 1) * limit,
-          take: limit,
-          orderBy: { createdAt: 'desc' },
-        }),
+        SystemLogRepository.count(),
+        SystemLogRepository.findPage((page - 1) * limit, limit),
       ]);
 
       res.status(200).json({

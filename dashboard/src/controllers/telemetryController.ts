@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
-import { prisma } from '../config/prisma.js';
+import { AgentRepository, ClientRepository, ReportRepository, SystemLogRepository } from '../repositories/index.js';
 import { ReconciliationEngine } from '../services/reconciliationEngine.js';
 import { formatResolvedClientName, matchClientFromList } from '../shared/clientIdentityResolver.js';
 import { TelemetryStreamService } from '../services/telemetryStreamService.js';
@@ -29,19 +29,7 @@ export class TelemetryController {
   public static async buildTelemetryPayload(): Promise<Record<string, unknown>> {
     {
       // 1. Relatórios de Auditoria Concluídos
-      const reports = await prisma.auditReport.findMany({
-        where: { status: 'COMPLETED' },
-        orderBy: { createdAt: 'desc' },
-        take: 50,
-        include: {
-          client: {
-            select: { name: true, tradeName: true, crmResponsavel: true, crmUf: true },
-          },
-          violations: {
-            select: { id: true, severity: true, resolved: true, normCode: true },
-          },
-        },
-      });
+      const reports = await ReportRepository.findRecentCompletedForTelemetry(50);
 
       // 2. Tokens de Entrada e Saída
       const totalPromptTokens = reports.reduce((acc, r) => acc + (r.promptTokens || 0), 0);
@@ -78,10 +66,7 @@ export class TelemetryController {
         totalAudits > 0 ? Number((totalCost.costBrl / totalAudits).toFixed(4)) : 0;
 
       // 5. Logs Recentes para Extração de Métricas de Falha e Guardrails
-      const recentLogs = await prisma.systemLog.findMany({
-        orderBy: { createdAt: 'desc' },
-        take: 150,
-      });
+      const recentLogs = await SystemLogRepository.findRecent(150);
 
       // 6. Taxa de Respostas sem Evidências e Taxa de Citações Inválidas (Guardrails Analytics)
       const guardrailLogs = recentLogs.filter((l) => l.module === 'AI_GUARDRAILS');
@@ -160,36 +145,8 @@ export class TelemetryController {
 
       // 9. Histórico de Prompts e Versões dos Agentes + Catálogo de Clientes para resolução de nomes
       const [agentModules, allClients] = await Promise.all([
-        prisma.agentModule.findMany({
-          select: {
-            id: true,
-            name: true,
-            targetUrl: true,
-            clientId: true,
-            version: true,
-            regulatoryFramework: true,
-            systemPrompt: true,
-            tags: true,
-            updatedAt: true,
-          },
-          orderBy: { updatedAt: 'desc' },
-        }),
-        prisma.client?.findMany
-          ? prisma.client
-              .findMany({
-                select: {
-                  id: true,
-                  name: true,
-                  tradeName: true,
-                  crmResponsavel: true,
-                  crmUf: true,
-                  websiteUrl: true,
-                  instagramHandle: true,
-                },
-                take: 500,
-              })
-              .catch(() => [])
-          : Promise.resolve([]),
+        AgentRepository.findPromptVersionCatalog(),
+        ClientRepository.findIdentityCatalog(500),
       ]);
 
       const promptVersionHistory = agentModules.map((m) => ({

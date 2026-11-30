@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
-import { prisma } from '../config/prisma.js';
+import { AgentRepository, ScrapedPageRepository, SystemLogRepository } from '../repositories/index.js';
 import { ScraperService } from '../services/scraperService.js';
 import { LegalNormCrawlerService } from '../services/legalNormCrawlerService.js';
 import { NormsResolver } from '../services/normsResolver.js';
@@ -48,17 +48,13 @@ export class ScrapedPageController {
         jobId,
       }).catch(async (err: any) => {
         console.error(`❌ [Crawl ${jobId}] Falha geral do job: ${err.message}`);
-        await prisma.systemLog
-          .create({
-            data: {
-              level: 'ERROR',
-              module: 'LEGAL_NORM_CRAWLER',
-              correlationId: jobId,
-              message: `[CRAWL_JOB_FAILED] Job ${jobId} falhou para ${url}: ${err.message}`,
-              details: JSON.stringify({ url, jobId, error: err.message }),
-            },
-          })
-          .catch(() => {});
+        await SystemLogRepository.insert({
+          level: 'ERROR',
+          module: 'LEGAL_NORM_CRAWLER',
+          correlationId: jobId,
+          message: `[CRAWL_JOB_FAILED] Job ${jobId} falhou para ${url}: ${err.message}`,
+          details: JSON.stringify({ url, jobId, error: err.message }),
+        }).catch(() => {});
       });
 
       res.status(202).json({
@@ -90,8 +86,8 @@ export class ScrapedPageController {
         const effectivePage = page || 1;
         const effectiveLimit = limit || 10;
         const [total, pages] = await Promise.all([
-          prisma.scrapedPage.count({ where }),
-          prisma.scrapedPage.findMany({
+          ScrapedPageRepository.count(where),
+          ScrapedPageRepository.findMany({
             where,
             skip: (effectivePage - 1) * effectiveLimit,
             take: effectiveLimit,
@@ -111,7 +107,7 @@ export class ScrapedPageController {
         return;
       }
 
-      const pages = await prisma.scrapedPage.findMany({
+      const pages = await ScrapedPageRepository.findMany({
         where,
         orderBy: { updatedAt: 'desc' },
       });
@@ -128,9 +124,7 @@ export class ScrapedPageController {
   public static async getById(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const { id } = req.params;
-      const page = await prisma.scrapedPage.findUnique({
-        where: { id },
-      });
+      const page = await ScrapedPageRepository.findById(id);
 
       if (!page) {
         res.status(404).json({ error: 'Norma/Página raspada não encontrada.' });
@@ -149,9 +143,7 @@ export class ScrapedPageController {
   public static async getCompatibleAgents(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const { id } = req.params;
-      const page = await prisma.scrapedPage.findUnique({
-        where: { id },
-      });
+      const page = await ScrapedPageRepository.findById(id);
 
       if (!page) {
         res.status(404).json({ error: 'Página não encontrada.' });
@@ -171,9 +163,7 @@ export class ScrapedPageController {
           : {}),
       };
 
-      const allAgents = await prisma.agentModule.findMany({
-        where: agentWhere,
-      });
+      const allAgents = await AgentRepository.findAll(agentWhere);
 
       // Filtra agentes cujo array de tags possui interseção com as tags da página
       // Higienização de segurança (SEC-03): não vaza systemPrompt ou regras internas
@@ -273,34 +263,20 @@ export class ScrapedPageController {
       const sanitizedTitle = TextEncodingSanitizer.sanitizeAndRepairText(title);
       const sanitizedCleanMarkdown = TextEncodingSanitizer.sanitizeAndRepairText(cleanMarkdown);
 
-      const savedDoc = await prisma.scrapedPage.upsert({
-        where: { url: virtualUrl },
-        update: {
-          title: sanitizedTitle,
-          cleanMarkdown: sanitizedCleanMarkdown,
-          rawLength: buffer.length,
-          tokensCount: tokensEstimatedClean,
-          tags: effectiveTags,
-          extractedEntities: JSON.stringify(extractedEntities),
-        },
-        create: {
-          url: virtualUrl,
-          title: sanitizedTitle,
-          cleanMarkdown: sanitizedCleanMarkdown,
-          rawLength: buffer.length,
-          tokensCount: tokensEstimatedClean,
-          tags: effectiveTags,
-          extractedEntities: JSON.stringify(extractedEntities),
-        },
+      const savedDoc = await ScrapedPageRepository.upsertByUrl(virtualUrl, {
+        title: sanitizedTitle,
+        cleanMarkdown: sanitizedCleanMarkdown,
+        rawLength: buffer.length,
+        tokensCount: tokensEstimatedClean,
+        tags: effectiveTags,
+        extractedEntities: JSON.stringify(extractedEntities),
       });
 
-      await prisma.systemLog.create({
-        data: {
-          level: 'INFO',
-          message: `Documento enviado via upload e indexado com sucesso no MongoDB: "${savedDoc.title}" (${filename})`,
-          module: 'SCRAPER_UPLOAD',
-          correlationId: savedDoc.id,
-        },
+      await SystemLogRepository.insert({
+        level: 'INFO',
+        message: `Documento enviado via upload e indexado com sucesso no MongoDB: "${savedDoc.title}" (${filename})`,
+        module: 'SCRAPER_UPLOAD',
+        correlationId: savedDoc.id,
       });
 
       NormsResolver.invalidateCache();
@@ -324,14 +300,14 @@ export class ScrapedPageController {
   public static async delete(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const { id } = req.params;
-      const page = await prisma.scrapedPage.findUnique({ where: { id } });
+      const page = await ScrapedPageRepository.findById(id);
 
       if (!page) {
         res.status(404).json({ error: 'Documento não encontrado.' });
         return;
       }
 
-      await prisma.scrapedPage.delete({ where: { id } });
+      await ScrapedPageRepository.delete(id);
       NormsResolver.invalidateCache();
       await AIInvocationCacheService.invalidateAll('scraped_page_deleted');
       res.status(200).json({ message: 'Documento removido da base com sucesso.' });

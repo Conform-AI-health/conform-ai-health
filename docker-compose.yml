@@ -15,7 +15,7 @@ services:
     logging: *default-logging
     command: >
       redis-server --appendonly yes
-      --maxmemory 256mb
+      --maxmemory 192mb
       --maxmemory-policy noeviction
       --requirepass ${REDIS_PASSWORD:?REDIS_PASSWORD é obrigatória}
     ports:
@@ -36,7 +36,7 @@ services:
       resources:
         limits:
           cpus: '0.50'
-          memory: 384M
+          memory: 256M
         reservations:
           memory: 128M
 
@@ -63,6 +63,7 @@ services:
       - APP_VERSION=${APP_VERSION:-dev}
       - APP_ENV=${APP_ENV:-production}
       - SERVICE_NAME=conformia-api
+      - NODE_OPTIONS=--max-old-space-size=${API_MAX_OLD_SPACE_MB:-384}
       - LOG_LEVEL=${LOG_LEVEL:-info}
       - OTEL_ENABLED=${OTEL_ENABLED:-true}
       - OTEL_EXPORTER_OTLP_ENDPOINT=${OTEL_EXPORTER_OTLP_ENDPOINT:-}
@@ -95,6 +96,7 @@ services:
       - AI_INVOCATION_CACHE_ENABLED=${AI_INVOCATION_CACHE_ENABLED:-true}
       - AI_INVOCATION_CACHE_TTL_SECONDS=${AI_INVOCATION_CACHE_TTL_SECONDS:-86400}
       - DISTRIBUTED_RESILIENCE=${DISTRIBUTED_RESILIENCE:-true}
+      - SYSTEM_LOG_RETENTION_DAYS=${SYSTEM_LOG_RETENTION_DAYS:-90}
       - OLLAMA_HOST=${OLLAMA_HOST:-}
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-${OLLAMA_HOST:-http://localhost:11434}}
     extra_hosts:
@@ -116,7 +118,7 @@ services:
       resources:
         limits:
           cpus: '1.50'
-          memory: 1024M
+          memory: 576M
         reservations:
           memory: 256M
 
@@ -145,6 +147,7 @@ services:
       - APP_VERSION=${APP_VERSION:-dev}
       - APP_ENV=${APP_ENV:-production}
       - SERVICE_NAME=conformia-worker
+      - NODE_OPTIONS=--max-old-space-size=${WORKER_MAX_OLD_SPACE_MB:-448}
       - LOG_LEVEL=${LOG_LEVEL:-info}
       - OTEL_ENABLED=${OTEL_ENABLED:-true}
       - OTEL_EXPORTER_OTLP_ENDPOINT=${OTEL_EXPORTER_OTLP_ENDPOINT:-}
@@ -177,6 +180,7 @@ services:
       - AI_INVOCATION_CACHE_ENABLED=${AI_INVOCATION_CACHE_ENABLED:-true}
       - AI_INVOCATION_CACHE_TTL_SECONDS=${AI_INVOCATION_CACHE_TTL_SECONDS:-86400}
       - DISTRIBUTED_RESILIENCE=${DISTRIBUTED_RESILIENCE:-true}
+      - SYSTEM_LOG_RETENTION_DAYS=${SYSTEM_LOG_RETENTION_DAYS:-90}
       - OLLAMA_HOST=${OLLAMA_HOST:-}
       - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-${OLLAMA_HOST:-http://localhost:11434}}
     extra_hosts:
@@ -198,7 +202,7 @@ services:
       resources:
         limits:
           cpus: '1.00'
-          memory: 768M
+          memory: 896M
         reservations:
           memory: 256M
 
@@ -231,7 +235,7 @@ services:
       resources:
         limits:
           cpus: '0.50'
-          memory: 256M
+          memory: 128M
         reservations:
           memory: 64M
 

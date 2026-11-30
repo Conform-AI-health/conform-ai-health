@@ -68,4 +68,8 @@ export class ModelRepository {
       where: { id },
     });
   }
+
+  public static findBaseUrl(id: string): Promise<{ baseUrl: string | null } | null> {
+    return prisma.aiModelConfig.findUnique({ where: { id }, select: { baseUrl: true } });
+  }
 }

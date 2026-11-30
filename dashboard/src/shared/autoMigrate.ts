@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import { env } from '../config/env.js';
 import { prisma } from '../config/prisma.js';
+import { createLogger } from './logger.js';
 import { NORMS_CATALOG } from '../data/normsCatalog.js';
 
 function getCatalogNormIdentifier(source: string, normCode: string, fallbackId: string): {
@@ -240,12 +241,50 @@ export async function ensurePerformanceIndexes(): Promise<void> {
   }
 }
 
+const migrationLogger = createLogger('auto-migrate');
+
+export const SYSTEM_LOG_TTL_INDEX_NAME = 'idx_system_logs_ttl';
+
+/**
+ * Retenção de system_logs via índice TTL em createdAt (SYSTEM_LOG_RETENTION_DAYS; 0 desativa).
+ */
+export async function ensureSystemLogRetention(retentionDays = env.SYSTEM_LOG_RETENTION_DAYS): Promise<void> {
+  if (typeof prisma.$runCommandRaw !== 'function') {
+    return;
+  }
+
+  try {
+    if (!retentionDays || retentionDays <= 0) {
+      await prisma.$runCommandRaw({ dropIndexes: 'system_logs', index: SYSTEM_LOG_TTL_INDEX_NAME }).catch(() => {});
+      return;
+    }
+
+    const expireAfterSeconds = retentionDays * 24 * 60 * 60;
+    try {
+      await prisma.$runCommandRaw({
+        createIndexes: 'system_logs',
+        indexes: [{ key: { createdAt: 1 }, name: SYSTEM_LOG_TTL_INDEX_NAME, expireAfterSeconds }],
+      });
+    } catch {
+      // Índice já existe com outro prazo: ajusta o TTL sem recriar
+      await prisma.$runCommandRaw({
+        collMod: 'system_logs',
+        index: { name: SYSTEM_LOG_TTL_INDEX_NAME, expireAfterSeconds },
+      });
+    }
+    migrationLogger.info({ retentionDays }, 'Retenção de system_logs ativa');
+  } catch (err: unknown) {
+    migrationLogger.warn({ err: err instanceof Error ? err.message : String(err) }, 'Falha ao configurar retenção de system_logs');
+  }
+}
+
 /**
  * 1. Executa migrações de dados, normalizações de schema e autocura estrutural (C03)
  */
 export async function runDatabaseMigrations(): Promise<void> {
   console.log('🔄 [Migration] Verificando e aplicando migrações estruturais no MongoDB...');
   await ensurePerformanceIndexes();
+  await ensureSystemLogRetention();
 
   // 1.1 Atualizar AgentModules com code nulo ou vazio
   const agentsWithoutCode = await prisma.agentModule.findMany({
