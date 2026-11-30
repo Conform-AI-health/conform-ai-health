@@ -76,6 +76,7 @@ flowchart TD
      - **Frontend:** Testes de renderização de componentes, paginação e fluxos no React via Vitest + Testing Library.
   3. **Gate Obrigatório de Pipeline CI Pré-PR (Espelhamento `.github/workflows/ci-deploy.yml`):** Executar na raiz do repositório e validar aprovação integral (`exit code 0`) **antes** de avançar para o Estágio 5 (Push/PR):
      - `npm run typecheck` (`tsc --noEmit` em `dashboard` e `dashboard-web`)
+     - `npm run lint` (ESLint na raiz; falha com erro ou se o número de avisos aumentar)
      - `npm test` (`vitest` em `dashboard` e `dashboard-web`)
      - `npm run build` (`tsc` em `dashboard` e `tsc && vite build` em `dashboard-web`)
 - **Ação no GitHub Projects Board:**
@@ -85,7 +86,7 @@ flowchart TD
 
 ## 🌿 Estágio 5: Branch Git & Rastreabilidade (@architect + Time)
 - **Agentes Participantes:** `@architect` e Time de Engenharia
-- **Pré-condição Bloqueante:** `npm run typecheck`, `npm test` e `npm run build` executados localmente sem erros na árvore final que será commitada.
+- **Pré-condição Bloqueante:** `npm run typecheck`, `npm run lint`, `npm test` e `npm run build` executados localmente sem erros na árvore final que será commitada.
 - **Ações:**
   1. Criar branch dedicada no Git referenciando a issue: `git checkout -b feat/issue-<ID>-<slug>` (ou `fix/...`).
   2. Realizar commits claros com rastreabilidade: `git commit -m "... (refs #<ID>)"`.

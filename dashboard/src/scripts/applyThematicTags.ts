@@ -98,7 +98,7 @@ function loadInputFromFile(filePath: string): TaxonomyInferenceInput {
 
   // Se for Markdown (.md) ou Texto (.txt)
   let ementa = '';
-  let content = fileContent;
+  const content = fileContent;
 
   // Tenta extrair ementa inicial se estiver marcada no Markdown
   const ementaMatch = fileContent.match(/(?:Ementa:|EMENTA:|\*\*Ementa:\*\*)\s*([^\n\r]+(?:\n[^\n\r#]+)?)/i);
@@ -433,4 +433,4 @@ async function main() {
   }
 }
 
-main();
+void main();
