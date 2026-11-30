@@ -153,13 +153,13 @@ async function main() {
     console.log(renderMarkdownTable(summary));
     if (failures.length) console.log(`\nIgnoradas (${failures.length}):\n- ${failures.join('\n- ')}`);
   }
-  process.exit(samples.length ? 0 : 1);
+  process.exitCode = samples.length ? 0 : 1;
 }
 
 const isDirectRun = process.argv[1]?.replace(/\\/g, '/').match(/scripts\/benchmarkTokenReduction\.(ts|js)$/);
 if (isDirectRun) {
   main().catch((err) => {
     console.error(err);
-    process.exit(1);
+    process.exitCode = 1;
   });
 }
