@@ -6,7 +6,7 @@ import { ModelService } from '../services/modelService.js';
 const modelFieldsSchema = z.object({
   name: z.string().min(2, 'Nome do modelo é obrigatório'),
   provider: z.enum(['gemini', 'ollama', 'heuristic'], {
-    errorMap: () => ({ message: 'Provedor deve ser gemini, ollama ou heuristic' }),
+    error: 'Provedor deve ser gemini, ollama ou heuristic',
   }),
   modelId: z.string().min(2, 'Identificador técnico do modelo é obrigatório (ex: gemini-2.0-flash, qwen2.5:7b)'),
   baseUrl: z.string().optional().nullable().or(z.literal('')),

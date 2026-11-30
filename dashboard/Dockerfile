@@ -1,13 +1,13 @@
 # ==========================================
 # Estágio 1: Build da Aplicação Backend (Hardening INF-01)
 # ==========================================
-FROM node:20.18.0-alpine3.20 AS builder
+FROM node:22.23.5-alpine3.23 AS builder
 
 WORKDIR /app
 
 RUN apk add --no-cache openssl python3 make g++
 
-ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true
+ENV PUPPETEER_SKIP_DOWNLOAD=true
 
 COPY package*.json ./
 COPY prisma ./prisma/
@@ -26,12 +26,12 @@ RUN npm prune --production
 # ==========================================
 # Estágio 2: Runtime Mínimo e Seguro (Hardening INF-01)
 # ==========================================
-FROM node:20.18.0-alpine3.20 AS runner
+FROM node:22.23.5-alpine3.23 AS runner
 
 WORKDIR /app
 
 ENV NODE_ENV=production
-ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true
+ENV PUPPETEER_SKIP_DOWNLOAD=true
 ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium-browser
 
 # Instala dumb-init e Chromium nativo para permitir renderização headless de páginas SPA sem dependência de download externo
