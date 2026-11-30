@@ -277,8 +277,8 @@ export class TelemetryController {
           // Recupera lista de todas as telas raspadas, tags por página, auditoria por página e botões de confirmação clicados
           let scrapedScreens: any[] = [];
           let confirmationsClicked: any[] = [];
-          let pageTagMap = new Map<number, string[]>();
-          let perPageAuditMap = new Map<number, any>();
+          const pageTagMap = new Map<number, string[]>();
+          const perPageAuditMap = new Map<number, any>();
           for (const l of recentLogs) {
             if (l.correlationId !== r.id || !l.details) continue;
             try {

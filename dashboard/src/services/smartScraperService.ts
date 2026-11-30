@@ -286,7 +286,7 @@ export class SmartScraperService {
       }
 
       // 3. Execução da extração estruturada via Firecrawl SDK em todas as URLs do escopo
-      let rawDocuments: any[] = [];
+      const rawDocuments: any[] = [];
 
       for (const targetUrl of urlsToScrape) {
         const scrapePayload: any = {

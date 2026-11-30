@@ -176,7 +176,7 @@ describe('🔬 T18 — Avaliação Contínua de RAG & Golden Set Deontológico (
   });
 
   it('6. Matriz de Avaliação RAG: Consolidação das Métricas Globais do Golden Set', async () => {
-    let totalCases = DEONTOLOGICAL_GOLDEN_SET.length;
+    const totalCases = DEONTOLOGICAL_GOLDEN_SET.length;
     let correctVerdicts = 0;
     let totalViolationsEvaluated = 0;
     let wellGroundedViolations = 0;
