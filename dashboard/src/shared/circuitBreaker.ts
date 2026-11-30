@@ -1,3 +1,7 @@
+import { createLogger } from './logger.js';
+
+const log = createLogger('circuit-breaker');
+
 export type CircuitBreakerState = 'CLOSED' | 'OPEN' | 'HALF_OPEN';
 
 export interface CircuitBreakerOptions {
@@ -54,7 +58,7 @@ export class CircuitBreaker {
     if (this.state === 'OPEN' && Date.now() >= this.nextAttemptAt) {
       this.state = 'HALF_OPEN';
       this.successCount = 0;
-      console.log(`🟡 [CircuitBreaker:${this.name}] Transição para HALF_OPEN. Testando recuperação com requisições parciais...`);
+      log.info(`🟡 [CircuitBreaker:${this.name}] Transição para HALF_OPEN. Testando recuperação com requisições parciais...`);
     }
     return this.state;
   }
@@ -65,7 +69,7 @@ export class CircuitBreaker {
     const currentState = this.getState();
 
     if (currentState === 'OPEN') {
-      console.warn(`⚡ [CircuitBreaker:${this.name}] Chamada bloqueada: circuito em estado OPEN.`);
+      log.warn(`⚡ [CircuitBreaker:${this.name}] Chamada bloqueada: circuito em estado OPEN.`);
       if (activeFallback) {
         return activeFallback();
       }
@@ -107,7 +111,7 @@ export class CircuitBreaker {
         this.failureCount = 0;
         this.successCount = 0;
         CircuitBreaker.sharedStore?.clear(this.name).catch(() => {});
-        console.log(`🟢 [CircuitBreaker:${this.name}] Circuito restabelecido com sucesso! Estado: CLOSED.`);
+        log.info(`🟢 [CircuitBreaker:${this.name}] Circuito restabelecido com sucesso! Estado: CLOSED.`);
       }
     } else {
       this.failureCount = 0;
@@ -116,13 +120,13 @@ export class CircuitBreaker {
 
   private onFailure(error: any): void {
     this.failureCount++;
-    console.warn(`🔴 [CircuitBreaker:${this.name}] Falha registrada (${this.failureCount}/${this.failureThreshold}): ${error?.message || error}`);
+    log.warn(`🔴 [CircuitBreaker:${this.name}] Falha registrada (${this.failureCount}/${this.failureThreshold}): ${error?.message || error}`);
 
     if (this.state === 'HALF_OPEN' || this.failureCount >= this.failureThreshold) {
       this.state = 'OPEN';
       this.nextAttemptAt = Date.now() + this.resetTimeoutMs;
       CircuitBreaker.sharedStore?.markOpen(this.name, this.resetTimeoutMs).catch(() => {});
-      console.error(`🚨 [CircuitBreaker:${this.name}] Limiar atingido! Circuito ABERTO (OPEN) por ${this.resetTimeoutMs / 1000}s.`);
+      log.error(`🚨 [CircuitBreaker:${this.name}] Limiar atingido! Circuito ABERTO (OPEN) por ${this.resetTimeoutMs / 1000}s.`);
     }
   }
 

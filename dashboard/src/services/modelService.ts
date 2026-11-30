@@ -5,6 +5,10 @@ import { AIProviderFactory } from './ai/aiProviderFactory.js';
 import { AIInvocationCacheService } from './ai/aiInvocationCache.js';
 import { ReconciliationEngine } from './reconciliationEngine.js';
 import { AiModelConfig, Prisma } from '@prisma/client';
+import { createLogger } from '../shared/logger.js';
+
+const log = createLogger('model-service');
+
 
 export interface ModelListQuery {
   page?: number;
@@ -42,7 +46,7 @@ export class ModelService {
 
     // Se a base de dados estiver vazia (primeira execução), provisiona os modelos oficiais automaticamente
     if (total === 0 && !search && !provider) {
-      console.log('🤖 [ModelService] Nenhum modelo no banco. Provisionando modelos padrão oficiais...');
+      log.info('🤖 [ModelService] Nenhum modelo no banco. Provisionando modelos padrão oficiais...');
       await ModelRepository.createMany([
         {
           name: 'Google Gemini 3.5 Flash',

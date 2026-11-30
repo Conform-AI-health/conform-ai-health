@@ -5,6 +5,10 @@ import { AIGuardrails } from '../../shared/aiGuardrails.js';
 import { ScrapeResult } from '../scraperService.js';
 import { AgentContext, ReconciliationOutput, reconciliationOutputSchema } from '../../shared/reconciliationTypes.js';
 import { IAIProvider, AIProviderHealth, AIProviderType } from './aiProvider.interface.js';
+import { createLogger } from '../../shared/logger.js';
+
+const log = createLogger('gemini-provider');
+
 
 export class GeminiProvider implements IAIProvider {
   public readonly providerId: AIProviderType = 'gemini';
@@ -130,10 +134,10 @@ Retorne o resultado estritamente em formato JSON estruturado conforme o seguinte
 
           if (isTransient && attempt < maxRetries) {
             const backoffMs = attempt * 2000;
-            console.warn(`⏳ [GeminiProvider] Erro transitório na API (${errMsg.slice(0, 120)}...). Tentativa ${attempt}/${maxRetries}. Aguardando ${backoffMs}ms para retry...`);
+            log.warn(`⏳ [GeminiProvider] Erro transitório na API (${errMsg.slice(0, 120)}...). Tentativa ${attempt}/${maxRetries}. Aguardando ${backoffMs}ms para retry...`);
             await new Promise((resolve) => setTimeout(resolve, backoffMs));
           } else {
-            console.error(`❌ [GeminiProvider] Falha definitiva após ${attempt} tentativa(s): ${errMsg}`);
+            log.error(`❌ [GeminiProvider] Falha definitiva após ${attempt} tentativa(s): ${errMsg}`);
             throw err;
           }
         }

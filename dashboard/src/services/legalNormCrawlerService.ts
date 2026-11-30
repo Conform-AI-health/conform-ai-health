@@ -200,10 +200,6 @@ export class LegalNormCrawlerService {
     return this.jobs.get(jobId);
   }
 
-  public static listJobs(): CrawlJobState[] {
-    return Array.from(this.jobs.values());
-  }
-
   /**
    * Identifica se uma URL aponta para arquivos de script, estilos ou mapas de código (.js, .css, etc.).
    * Arquivos desse tipo são completamente descartados ANTES de qualquer registro de telemetria ou fila.

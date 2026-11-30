@@ -209,7 +209,7 @@ describe('🧪 Suíte de Testes: Autenticação de Scraping, Telemetria e Auto-T
         hasAuth: true,
         authUsername: 'auditor-aurora',
         authPassword: '••••••••',
-      });
+      }, { role: 'ADMIN' });
 
       expect(queueSpy).toHaveBeenCalledWith(
         'auditJob',

@@ -11,6 +11,10 @@ import { OllamaProvider } from './ollamaProvider.js';
 import { HeuristicProvider } from './heuristicProvider.js';
 import { AIInvocationCacheService } from './aiInvocationCache.js';
 import { resolveOllamaBaseUrl } from './aiUrlResolver.js';
+import { createLogger } from '../../shared/logger.js';
+
+const log = createLogger('ai-provider-factory');
+
 
 export { resolveOllamaBaseUrl };
 
@@ -39,7 +43,7 @@ export class AIProviderFactory {
     const target = type || this.activeProviderName;
     const provider = this.providers.get(target);
     if (!provider) {
-      console.warn(`[AIProviderFactory] Provedor "${target}" não encontrado. Utilizando HeuristicProvider como contingência.`);
+      log.warn(`[AIProviderFactory] Provedor "${target}" não encontrado. Utilizando HeuristicProvider como contingência.`);
       return this.providers.get('heuristic')!;
     }
     return provider;
@@ -51,15 +55,15 @@ export class AIProviderFactory {
 
   public static setActiveProvider(type: AIProviderType): void {
     if (env.NODE_ENV === 'production' && type === 'ollama') {
-      console.warn('[AIProviderFactory] Provedor Ollama não pode ser ativado em produção.');
+      log.warn('[AIProviderFactory] Provedor Ollama não pode ser ativado em produção.');
       return;
     }
     if (this.providers.has(type)) {
       this.activeProviderName = type;
       this.invalidateModelCache();
-      console.log(`[AIProviderFactory] Provedor de IA alternado com sucesso para: ${type}`);
+      log.info(`[AIProviderFactory] Provedor de IA alternado com sucesso para: ${type}`);
     } else {
-      console.warn(`[AIProviderFactory] Tentativa de ativar provedor desconhecido: ${type}`);
+      log.warn(`[AIProviderFactory] Tentativa de ativar provedor desconhecido: ${type}`);
     }
   }
 
@@ -149,7 +153,7 @@ export class AIProviderFactory {
         }
       } catch (err: any) {
         primaryErrorMsg = String(err?.message || err);
-        console.warn(`[AIProviderFactory] Falha no provedor primário ${activeModel.provider}: ${primaryErrorMsg}. Ativando cascata de resiliência...`);
+        log.warn(`[AIProviderFactory] Falha no provedor primário ${activeModel.provider}: ${primaryErrorMsg}. Ativando cascata de resiliência...`);
 
         // Registra o erro exato do modelo na telemetria de governança
         if (prisma.systemLog?.create) {
@@ -199,7 +203,7 @@ export class AIProviderFactory {
           return await ollama.reconcile(scrape, agentContext, ollamaModelConfig);
         } catch (err: any) {
           const ollamaErrorMsg = String(err?.message || err);
-          console.warn(`[AIProviderFactory] Falha no Ollama Local: ${ollamaErrorMsg}. Ativando Heurística...`);
+          log.warn(`[AIProviderFactory] Falha no Ollama Local: ${ollamaErrorMsg}. Ativando Heurística...`);
 
           await prisma.systemLog.create({
             data: {

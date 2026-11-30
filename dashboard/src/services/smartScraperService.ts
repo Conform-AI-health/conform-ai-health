@@ -6,6 +6,10 @@ import { validateSafeUrlAsync, safeHttpGet } from '../shared/security.js';
 import { AIGuardrails } from '../shared/aiGuardrails.js';
 import { TextEncodingSanitizer } from '../shared/textEncodingSanitizer.js';
 import { EmailService } from './emailService.js';
+import { createLogger } from '../shared/logger.js';
+
+const log = createLogger('smart-scraper');
+
 
 /**
  * 1. Enum e Schemas Zod de Documentos Normativos Oficiais em Saúde
@@ -237,14 +241,14 @@ export class SmartScraperService {
     const correlationId = `smart-scrape-${Date.now()}`;
     const cleanUrl = options.urlAlvo?.trim();
 
-    console.log(`🧭 [SmartScraperService] Iniciando varredura regulatória inteligente em: ${cleanUrl}`);
+    log.info(`🧭 [SmartScraperService] Iniciando varredura regulatória inteligente em: ${cleanUrl}`);
 
     try {
       // 1. Estágio 3: Validação Anti-SSRF rigorosa (RFC 1918, Loopback, Cloud Metadata, DNS Rebinding)
       const ssrfCheck = await validateSafeUrlAsync(cleanUrl);
       if (!ssrfCheck.safe) {
         const errorMsg = `[SSRF Bloqueado] Destino de extração rejeitado por segurança: ${ssrfCheck.reason}`;
-        console.error(`🛡️ [SmartScraperService] ${errorMsg}`);
+        log.error(`🛡️ [SmartScraperService] ${errorMsg}`);
 
         await prisma.systemLog.create({
           data: {
@@ -277,11 +281,11 @@ export class SmartScraperService {
             if (subSsrf.safe && !urlsToScrape.includes(sub.url)) {
               urlsToScrape.push(sub.url);
               deepLinksVisited.push(sub.url);
-              console.log(`🔗 [SmartScraperService:DeepCrawl] Submenu regulatório descoberto: "${sub.title}" -> ${sub.url}`);
+              log.info(`🔗 [SmartScraperService:DeepCrawl] Submenu regulatório descoberto: "${sub.title}" -> ${sub.url}`);
             }
           }
         } catch (crawlErr: any) {
-          console.warn(`ℹ️ [SmartScraperService:DeepCrawl] Varredura de submenus prosseguindo em modo direto (${crawlErr.message}).`);
+          log.warn(`ℹ️ [SmartScraperService:DeepCrawl] Varredura de submenus prosseguindo em modo direto (${crawlErr.message}).`);
         }
       }
 
@@ -308,7 +312,7 @@ export class SmartScraperService {
             firecrawlResult = await client.extract([targetUrl], { prompt: promptToUse });
           }
         } catch (callErr: any) {
-          console.warn(`⚠️ [SmartScraperService] Erro ao extrair de ${targetUrl}:`, callErr.message);
+          log.warn({ error: callErr.message }, `⚠️ [SmartScraperService] Erro ao extrair de ${targetUrl}`);
         }
 
         if (firecrawlResult) {
@@ -328,7 +332,7 @@ export class SmartScraperService {
         }
       }
 
-      console.log(`📄 [SmartScraperService] ${rawDocuments.length} documento(s) normativo(s) bruto(s) identificado(s).`);
+      log.info(`📄 [SmartScraperService] ${rawDocuments.length} documento(s) normativo(s) bruto(s) identificado(s).`);
 
       // 4. Validação dos documentos com schema Zod, Sanitização de Acentos (Anti-Mojibake) e RAG
       const validatedDocuments: RegulatoryDocument[] = [];
@@ -373,7 +377,7 @@ export class SmartScraperService {
             metadadosRAG,
           });
         } catch (zodErr: any) {
-          console.warn(`⚠️ [SmartScraperService] Documento ignorado por não atender ao schema Zod:`, zodErr.message);
+          log.warn({ error: zodErr.message }, `⚠️ [SmartScraperService] Documento ignorado por não atender ao schema Zod`);
         }
       }
 
@@ -405,7 +409,7 @@ export class SmartScraperService {
 
         if (existingInDb) {
           existingCount++;
-          console.log(`ℹ️ [SmartScraperService] Norma já existente no catálogo: ${doc.normCode} (${doc.officialUrl})`);
+          log.info(`ℹ️ [SmartScraperService] Norma já existente no catálogo: ${doc.normCode} (${doc.officialUrl})`);
           continue;
         }
 
@@ -459,7 +463,7 @@ export class SmartScraperService {
 
         newNorms.push(doc);
         persistedRecordIds.push(createdPage?.id || 'page-persisted');
-        console.log(`✨ [SmartScraperService:RAG] Nova norma persistida no MongoDB: [${doc.normCode}] ${doc.title} (${semanticChunks.length} chunks RAG) (ID: ${createdPage?.id || 'N/A'})`);
+        log.info(`✨ [SmartScraperService:RAG] Nova norma persistida no MongoDB: [${doc.normCode}] ${doc.title} (${semanticChunks.length} chunks RAG) (ID: ${createdPage?.id || 'N/A'})`);
       }
 
       const executionTimeMs = Date.now() - startTime;
@@ -502,7 +506,7 @@ export class SmartScraperService {
             html: emailBody,
           });
         } catch (mailErr: any) {
-          console.warn(`⚠️ [SmartScraperService] Falha ao enviar notificação de novas normas:`, mailErr.message);
+          log.warn({ error: mailErr.message }, `⚠️ [SmartScraperService] Falha ao enviar notificação de novas normas`);
         }
       }
 
@@ -519,7 +523,7 @@ export class SmartScraperService {
       };
     } catch (err: any) {
       const executionTimeMs = Date.now() - startTime;
-      console.error(`❌ [SmartScraperService] Falha na execução da varredura regulatória para ${cleanUrl}:`, err.message);
+      log.error({ error: err.message }, `❌ [SmartScraperService] Falha na execução da varredura regulatória para ${cleanUrl}`);
 
       await prisma.systemLog.create({
         data: {

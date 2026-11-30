@@ -4,6 +4,7 @@ import { AIStructuredContractAdapter } from '../shared/aiStructuredContract.js';
 import { formatExecutiveSummaryText } from '../shared/executiveSummaryFormatter.js';
 import { EmailService } from './emailService.js';
 import { Role, Verdict, AuditStatus, RuleSeverity } from '@prisma/client';
+import { TenantScope, assertTenantScope } from '../shared/tenantScope.js';
 
 export interface ReviewListFilters {
   search?: string;
@@ -162,8 +163,9 @@ export class ReportService {
     verdict?: Verdict;
     status?: AuditStatus;
     clientId?: string;
-    currentUser?: { role: string; clientId?: string | null };
+    currentUser: TenantScope | undefined;
   }) {
+    assertTenantScope(params.currentUser);
     const page = Math.max(1, params.page || 1);
     const limit = Math.min(100, Math.max(1, params.limit || 10));
 
@@ -195,7 +197,8 @@ export class ReportService {
   /**
    * Retorna o laudo auditado por ID com validação de tenant
    */
-  public static async getReportById(id: string, currentUser?: { role: string; clientId?: string | null }) {
+  public static async getReportById(id: string, currentUser: TenantScope | undefined) {
+    assertTenantScope(currentUser);
     const report = await ReportRepository.findById(id, { includeClient: true, includeViolations: true });
     if (!report) {
       throw new Error('REPORT_NOT_FOUND');
@@ -211,7 +214,7 @@ export class ReportService {
   /**
    * Retorna o Contrato Estruturado de Alta Confiabilidade
    */
-  public static async getStructuredContract(id: string, currentUser?: { role: string; clientId?: string | null }) {
+  public static async getStructuredContract(id: string, currentUser: TenantScope | undefined) {
     const report = await this.getReportById(id, currentUser);
     if (report.structuredContract) {
       try {
@@ -254,7 +257,7 @@ export class ReportService {
   /**
    * Exporta laudo estruturado em formato Markdown
    */
-  public static async exportMarkdown(id: string, currentUser?: { role: string; clientId?: string | null }): Promise<{ filename: string; content: string }> {
+  public static async exportMarkdown(id: string, currentUser: TenantScope | undefined): Promise<{ filename: string; content: string }> {
     const report = await this.getReportById(id, currentUser);
 
     const clientName = report.client?.name || 'Cliente Não Identificado';
@@ -412,8 +415,9 @@ export class ReportService {
    */
   public static async notifyClient(
     reportId: string,
-    currentUser?: { role?: string; clientId?: string | null; email?: string }
+    currentUser: (TenantScope & { email?: string }) | undefined
   ): Promise<{ recipient: string; messageId?: string }> {
+    assertTenantScope(currentUser);
     const report = await ReportRepository.findById(reportId, { includeClient: true, includeViolations: true });
     if (!report) {
       throw new Error('REPORT_NOT_FOUND');

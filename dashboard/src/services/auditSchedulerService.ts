@@ -5,6 +5,10 @@ import { AuditExecutionService } from './auditExecutionService.js';
 import { decryptSecret } from '../shared/encryption.js';
 import { injectTraceCarrier } from '../shared/tracing.js';
 import { formatResolvedClientName, resolveClientByIdOrUrl } from '../shared/clientIdentityResolver.js';
+import { createLogger } from '../shared/logger.js';
+
+const log = createLogger('audit-scheduler');
+
 
 interface ScheduledAgentState {
   agentId: string;
@@ -54,17 +58,17 @@ export class AuditSchedulerService {
    */
   public static async init(): Promise<void> {
     if (this.isInitialized) {
-      console.log('⏱️ [AuditSchedulerService] Scheduler já inicializado.');
+      log.info('⏱️ [AuditSchedulerService] Scheduler já inicializado.');
       return;
     }
 
-    console.log('⏱️ [AuditSchedulerService] Inicializando agendador BullMQ (event-driven, sem setInterval)...');
+    log.info('⏱️ [AuditSchedulerService] Inicializando agendador BullMQ (event-driven, sem setInterval)...');
     this.isInitialized = true;
 
     // Sincroniza todos os agentes ativos cadastrados no MongoDB com a fila de jobs repetíveis do BullMQ
     await this.syncAllAgents();
 
-    console.log(`✅ [AuditSchedulerService] Agendamentos BullMQ sincronizados para ${this.activeSchedules.size} agente(s).`);
+    log.info(`✅ [AuditSchedulerService] Agendamentos BullMQ sincronizados para ${this.activeSchedules.size} agente(s).`);
   }
 
   /**
@@ -99,7 +103,7 @@ export class AuditSchedulerService {
         }
       }
     } catch (err: any) {
-      console.warn(`[AuditSchedulerService] Aviso ao sincronizar agentes: ${err.message}`);
+      log.warn(`[AuditSchedulerService] Aviso ao sincronizar agentes: ${err.message}`);
     }
   }
 
@@ -130,7 +134,7 @@ export class AuditSchedulerService {
 
       const cron = agent.cronSchedule?.trim() || '0 */6 * * *';
       if (!this.isValidCron(cron)) {
-        console.warn(`[AuditSchedulerService] Expressão cron inválida para o agente "${agent.name}": "${cron}"`);
+        log.warn(`[AuditSchedulerService] Expressão cron inválida para o agente "${agent.name}": "${cron}"`);
         if (targetId) {
           await this.removeAgentSchedule(targetId);
         }
@@ -148,9 +152,9 @@ export class AuditSchedulerService {
       });
 
       await this.registerBullMQRepeatable(agent.id, cron, agent.targetUrl.trim(), agent.clientId);
-      console.log(`⏱️ [AuditSchedulerService] Agendamento atualizado para "${agent.name}" (${cron}). Próxima execução: ${nextRun?.toISOString()}`);
+      log.info(`⏱️ [AuditSchedulerService] Agendamento atualizado para "${agent.name}" (${cron}). Próxima execução: ${nextRun?.toISOString()}`);
     } catch (err: any) {
-      console.warn(`[AuditSchedulerService] Falha ao sincronizar agente ${typeof agentOrId === 'string' ? agentOrId : agentOrId?.id}: ${err.message}`);
+      log.warn(`[AuditSchedulerService] Falha ao sincronizar agente ${typeof agentOrId === 'string' ? agentOrId : agentOrId?.id}: ${err.message}`);
     }
   }
 
@@ -167,7 +171,7 @@ export class AuditSchedulerService {
         await auditQueue.removeRepeatableByKey(existing.key);
       }
     } catch {}
-    console.log(`⏱️ [AuditSchedulerService] Agendamento removido para o agente ${agentId}.`);
+    log.info(`⏱️ [AuditSchedulerService] Agendamento removido para o agente ${agentId}.`);
   }
 
   /**
@@ -176,7 +180,7 @@ export class AuditSchedulerService {
   public static async triggerScheduledAudit(agentId: string): Promise<any> {
     // Evita concorrência e execuções sobrepostas do mesmo agente
     if (this.runningAudits.has(agentId)) {
-      console.log(`⏳ [AuditSchedulerService] Auditoria já em andamento para o agente ${agentId}. Aguardando conclusão.`);
+      log.info(`⏳ [AuditSchedulerService] Auditoria já em andamento para o agente ${agentId}. Aguardando conclusão.`);
       return null;
     }
 
@@ -208,7 +212,7 @@ export class AuditSchedulerService {
       const lockKey = `lock:sched:${agentId}`;
       const acquired = await redis.set(lockKey, '1', 'EX', 120, 'NX');
       if (acquired !== 'OK') {
-        console.log(`⏳ [AuditSchedulerService] Disparo bloqueado por Mutex distribuído para o agente ${agentId}.`);
+        log.info(`⏳ [AuditSchedulerService] Disparo bloqueado por Mutex distribuído para o agente ${agentId}.`);
         return null;
       }
       redisAcquired = true;
@@ -235,7 +239,7 @@ export class AuditSchedulerService {
       });
 
       if (claim.count === 0 && !redisAcquired) {
-        console.log(`⏳ [AuditSchedulerService] Disparo bloqueado por trava atômica no banco (MongoDB) para o agente ${agentId}.`);
+        log.info(`⏳ [AuditSchedulerService] Disparo bloqueado por trava atômica no banco (MongoDB) para o agente ${agentId}.`);
         return null;
       }
     } catch {
@@ -255,14 +259,14 @@ export class AuditSchedulerService {
     });
 
     if (existingRunning) {
-      console.log(`⏳ [AuditSchedulerService] Já existe auditoria recente ou em execução para "${agent.targetUrl}". Ignorando disparo duplicado.`);
+      log.info(`⏳ [AuditSchedulerService] Já existe auditoria recente ou em execução para "${agent.targetUrl}". Ignorando disparo duplicado.`);
       return null;
     }
 
     this.runningAudits.add(agentId);
 
     try {
-      console.log(`🚀 [AuditSchedulerService] Disparando auditoria contínua programada para: "${agent.name}" (${agent.targetUrl}) [Cron: ${agent.cronSchedule}]`);
+      log.info(`🚀 [AuditSchedulerService] Disparando auditoria contínua programada para: "${agent.name}" (${agent.targetUrl}) [Cron: ${agent.cronSchedule}]`);
 
       // 1. Cria o laudo formal no MongoDB Atlas
       const report = await prisma.auditReport.create({
@@ -325,9 +329,9 @@ export class AuditSchedulerService {
           },
           { jobId: `audit-${report.id}` }
         );
-        console.log(`📬 [AuditSchedulerService] Job enfileirado na fila Redis/BullMQ: audit-${report.id}`);
+        log.info(`📬 [AuditSchedulerService] Job enfileirado na fila Redis/BullMQ: audit-${report.id}`);
       } catch (queueErr: any) {
-        console.warn(`[AuditSchedulerService] Redis em fallback (${queueErr.message}). Processando auditoria diretamente...`);
+        log.warn(`[AuditSchedulerService] Redis em fallback (${queueErr.message}). Processando auditoria diretamente...`);
         executionResult = await AuditExecutionService.execute({
           auditReportId: report.id,
           clientId: effectiveClientId || '',

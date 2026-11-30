@@ -1,3 +1,7 @@
+import { createLogger } from './logger.js';
+
+const log = createLogger('bulkhead');
+
 export interface BulkheadOptions {
   name: string;
   maxConcurrent?: number; // Máximo de execuções concorrentes permitidas
@@ -41,7 +45,7 @@ export class Bulkhead {
     }
 
     if (this.queue.length >= this.maxQueue) {
-      console.warn(`🛡️ [Bulkhead:${this.name}] Fila saturada (${this.queue.length}/${this.maxQueue}). Rejeitando chamada.`);
+      log.warn(`🛡️ [Bulkhead:${this.name}] Fila saturada (${this.queue.length}/${this.maxQueue}). Rejeitando chamada.`);
       throw new BulkheadRejectedError(this.name);
     }
 

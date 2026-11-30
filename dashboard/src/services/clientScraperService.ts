@@ -16,6 +16,10 @@ import { Bulkhead } from '../shared/bulkhead.js';
 import { validateSafeUrlAsync } from '../shared/security.js';
 import { TextEncodingSanitizer } from '../shared/textEncodingSanitizer.js';
 import { decryptSecret, isMaskedSecret } from '../shared/encryption.js';
+import { createLogger } from '../shared/logger.js';
+
+const log = createLogger('client-scraper');
+
 
 export interface ClientScrapeOptions {
   url: string;
@@ -97,7 +101,7 @@ export class ClientScraperService {
     const ssrfCheck = await validateSafeUrlAsync(url);
     if (!ssrfCheck.safe) {
       const errorMsg = `[SSRF Bloqueado] Destino de extração de cliente rejeitado por segurança: ${ssrfCheck.reason}`;
-      console.error(`🛡️ [ClientScraperService] ${errorMsg}`);
+      log.error(`🛡️ [ClientScraperService] ${errorMsg}`);
       throw new Error(errorMsg);
     }
 
@@ -127,7 +131,7 @@ export class ClientScraperService {
           };
         }
       } catch (err: any) {
-        console.warn(`⚠️ [ClientScraperService] Falha ao recuperar credenciais do módulo ${moduleId}: ${err.message}`);
+        log.warn(`⚠️ [ClientScraperService] Falha ao recuperar credenciais do módulo ${moduleId}: ${err.message}`);
       }
     }
 
@@ -335,7 +339,7 @@ export class ClientScraperService {
     ) {
       const fcStart = Date.now();
       try {
-        console.log(`🔥 [ClientScraperService] Raspando ativo do cliente via Firecrawl API: ${url} (Autenticado: ${!!authConfig?.hasAuth})`);
+        log.info(`🔥 [ClientScraperService] Raspando ativo do cliente via Firecrawl API: ${url} (Autenticado: ${!!authConfig?.hasAuth})`);
         
         const firecrawlPayload: any = {
           url,
@@ -382,17 +386,17 @@ export class ClientScraperService {
               durationMs: Date.now() - fcStart,
             },
           ];
-          console.log(`✅ [ClientScraperService] Conteúdo do cliente extraído com sucesso (${markdown.length} chars)`);
+          log.info(`✅ [ClientScraperService] Conteúdo do cliente extraído com sucesso (${markdown.length} chars)`);
         }
       } catch (err: any) {
         lastError = `Firecrawl API: ${err.message}`;
-        console.warn(`⚠️ [ClientScraperService] Falha na Firecrawl API (${err.message}). Ativando fallback de motor nativo.`);
+        log.warn(`⚠️ [ClientScraperService] Falha na Firecrawl API (${err.message}). Ativando fallback de motor nativo.`);
       }
     }
 
     // 3. Fallback resiliente para motor nativo (Cheerio / Puppeteer com autenticação e varredura multipágina pós-login)
     if (!markdown || markdown.trim().length === 0) {
-      console.log(`ℹ️ [ClientScraperService] Processando extração limpa via motor nativo para cliente: ${url}`);
+      log.info(`ℹ️ [ClientScraperService] Processando extração limpa via motor nativo para cliente: ${url}`);
       const fallbackStart = Date.now();
       try {
         // Se possui autenticação configurada, preferir PUPPETEER para cobrir tanto login HTTP Basic quanto formulários web + navegação interna
@@ -447,7 +451,7 @@ export class ClientScraperService {
         // Se Puppeteer falhar e tiver auth, tentar Cheerio como último recurso com Basic Auth
         if (authConfig?.hasAuth) {
           try {
-            console.log(`ℹ️ [ClientScraperService] Tentando fallback secundário Cheerio com Basic Auth...`);
+            log.info(`ℹ️ [ClientScraperService] Tentando fallback secundário Cheerio com Basic Auth...`);
             const cheerioResult = await ScraperService.runWithTelemetryObserver(
               handleLiveTelemetryEvent,
               () =>
@@ -474,7 +478,7 @@ export class ClientScraperService {
     // 4. Bloqueio de Conteúdo Fictício: se a extração falhar, nunca inventar dados
     if (!markdown || markdown.trim().length === 0) {
       const errorMsg = `[EXTRACTION_FAILED] Falha irrecuperável na extração de conteúdo do cliente (${url}). Motivo: ${lastError || 'Nenhum conteúdo fático obtido'}. É expressamente proibido gerar laudo sobre conteúdo sintético.`;
-      console.error(`❌ [ClientScraperService] ${errorMsg}`);
+      log.error(`❌ [ClientScraperService] ${errorMsg}`);
       throw new Error(errorMsg);
     }
 
@@ -503,10 +507,10 @@ export class ClientScraperService {
         });
         savedRecordId = savedData.id;
         extractionStatus = 'EXTRACTION_PERSISTED';
-        console.log(`💾 [ClientScraperService] Dados gravados em 'module_scrape_data' [ID: ${savedData.id}]`);
+        log.info(`💾 [ClientScraperService] Dados gravados em 'module_scrape_data' [ID: ${savedData.id}]`);
       } catch (dbErr: any) {
         const errorMsg = `[PERSISTENCE_FAILED] Falha ao persistir dados brutos do cliente no módulo (${moduleId}): ${dbErr.message}`;
-        console.error(`❌ [ClientScraperService] ${errorMsg}`);
+        log.error(`❌ [ClientScraperService] ${errorMsg}`);
         throw new Error(errorMsg);
       }
     }
@@ -535,9 +539,9 @@ export class ClientScraperService {
           },
         });
         clientScrapedDataId = clientRecord.id;
-        console.log(`💾 [ClientScraperService] Dados gravados em 'client_scraped_data' [ID: ${clientRecord.id}]`);
+        log.info(`💾 [ClientScraperService] Dados gravados em 'client_scraped_data' [ID: ${clientRecord.id}]`);
       } catch (clientErr: any) {
-        console.warn(`⚠️ [ClientScraperService] Erro ao gravar em 'client_scraped_data': ${clientErr.message}`);
+        log.warn(`⚠️ [ClientScraperService] Erro ao gravar em 'client_scraped_data': ${clientErr.message}`);
       }
     }
 

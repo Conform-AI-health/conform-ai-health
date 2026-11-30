@@ -1,4 +1,8 @@
 import { prisma } from '../config/prisma.js';
+import { createLogger } from './logger.js';
+
+const log = createLogger('link-trace');
+
 
 /**
  * Rastreio de links do crawler de normas (telemetria "Links Consultados").
@@ -71,7 +75,7 @@ export class LinkTraceService {
         },
       });
     } catch (err: any) {
-      console.warn(`⚠️ [LinkTrace] Falha ao registrar telemetria de link (${entry.url}): ${err?.message}`);
+      log.warn(`⚠️ [LinkTrace] Falha ao registrar telemetria de link (${entry.url}): ${err?.message}`);
     }
   }
 
@@ -93,7 +97,7 @@ export class LinkTraceService {
         })),
       });
     } catch (err: any) {
-      console.warn(`⚠️ [LinkTrace] Falha ao registrar lote de telemetria de links (${entries.length} itens): ${err?.message}`);
+      log.warn(`⚠️ [LinkTrace] Falha ao registrar lote de telemetria de links (${entries.length} itens): ${err?.message}`);
     }
   }
 

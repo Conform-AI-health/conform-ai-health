@@ -8,6 +8,10 @@ import { AIInvocationCacheService } from '../services/ai/aiInvocationCache.js';
 import { env } from '../config/env.js';
 import { TextEncodingSanitizer } from '../shared/textEncodingSanitizer.js';
 import { validateSafeUrl, validateSafeUrlAsync } from '../shared/security.js';
+import { createLogger } from '../shared/logger.js';
+
+const log = createLogger('scraped-page-controller');
+
 
 const scrapeInputSchema = z.object({
   url: z.string().url('URL inválida'),
@@ -47,7 +51,7 @@ export class ScrapedPageController {
         preferFirecrawl: mode ? mode === 'FIRECRAWL' : true,
         jobId,
       }).catch(async (err: any) => {
-        console.error(`❌ [Crawl ${jobId}] Falha geral do job: ${err.message}`);
+        log.error(`❌ [Crawl ${jobId}] Falha geral do job: ${err.message}`);
         await SystemLogRepository.insert({
           level: 'ERROR',
           module: 'LEGAL_NORM_CRAWLER',
