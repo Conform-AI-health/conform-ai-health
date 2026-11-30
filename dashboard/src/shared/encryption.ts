@@ -1,5 +1,9 @@
 import crypto from 'crypto';
 import { env } from '../config/env.js';
+import { createLogger } from './logger.js';
+
+const log = createLogger('encryption');
+
 
 const ALGORITHM = 'aes-256-gcm';
 const IV_LENGTH = 12; // 96 bits recomendado para GCM
@@ -64,7 +68,7 @@ export function decryptModelApiKey(storedValue: string | null | undefined): stri
 
     return decrypted;
   } catch (error) {
-    console.error('❌ [Encryption] Falha ao decifrar apiKey do modelo de IA (Integridade/AuthTag corrompida).');
+    log.error('❌ [Encryption] Falha ao decifrar apiKey do modelo de IA (Integridade/AuthTag corrompida).');
     return null;
   }
 }

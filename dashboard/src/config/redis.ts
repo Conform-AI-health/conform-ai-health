@@ -1,6 +1,10 @@
 import { Redis } from 'ioredis';
 import { Queue, QueueOptions } from 'bullmq';
 import { env } from './env.js';
+import { createLogger } from '../shared/logger.js';
+
+const log = createLogger('redis');
+
 
 let redisInstance: Redis | null = null;
 
@@ -20,12 +24,12 @@ export function getRedisConnection(): Redis {
     redisInstance.on('error', (err) => {
       // Log connection error without crashing the main process
       if (env.NODE_ENV !== 'test') {
-        console.warn(`[Redis Connection Warning]: ${err.message}`);
+        log.warn(`[Redis Connection Warning]: ${err.message}`);
       }
     });
 
     redisInstance.on('connect', () => {
-      console.log('✅ Conexão com Redis estabelecida com sucesso.');
+      log.info('✅ Conexão com Redis estabelecida com sucesso.');
     });
   }
   return redisInstance;

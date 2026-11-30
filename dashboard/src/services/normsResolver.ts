@@ -6,6 +6,10 @@ import { env } from '../config/env.js';
 import { getRedisConnection } from '../config/redis.js';
 import { NORMS_CATALOG, NormChunk } from '../data/normsCatalog.js';
 import { cosineSimilarity, SemanticEmbeddingService } from './semanticEmbeddingService.js';
+import { createLogger } from '../shared/logger.js';
+
+const log = createLogger('norms-resolver');
+
 
 const DEFAULT_MAX_RAG_CANDIDATE_CHUNKS = 10000;
 const DEFAULT_RAG_TOP_K = 8;
@@ -266,7 +270,7 @@ export async function searchChunksWithAtlasVector(
     }));
   } catch (error) {
     vectorSearchUnavailableUntil = Date.now() + VECTOR_SEARCH_RETRY_AFTER_MS;
-    console.warn(
+    log.warn(
       `⚠️ [NormsResolver] Atlas $vectorSearch indisponível (${
         error instanceof Error ? error.message : String(error)
       }). Usando busca vetorial em memória por ${VECTOR_SEARCH_RETRY_AFTER_MS / 60000} min.`
@@ -424,7 +428,7 @@ async function queryServerSideVectorShortlist(
       }
     } catch (err) {
       vectorSearchUnavailableUntil = Date.now() + 60_000;
-      console.warn(
+      log.warn(
         `⚠️ [NormsResolver] Atlas $vectorSearch indisponível ou em indexação (${
           err instanceof Error ? err.message : String(err)
         }). Executando cálculo vetorial Server-Side ($reduce) sem tráfego de vetores.`
@@ -595,7 +599,7 @@ async function retrieveRelevantByServerSideBlocks(
     shortlist = await queryServerSideVectorShortlist(queryEmbedding, searchTags, shortlistLimit);
   } catch (embErr) {
     usedLexicalFallback = true;
-    console.warn(
+    log.warn(
       `⚠️ [NormsResolver] Embedding indisponível (${
         embErr instanceof Error ? embErr.message : String(embErr)
       }). Executando shortlist léxica Server-Side sem tráfego de vetores.`
@@ -817,7 +821,7 @@ export class NormsResolver {
         return serverSideResult;
       }
     } catch (serverErr) {
-      console.warn(
+      log.warn(
         `⚠️ [NormsResolver] Aviso no pipeline Server-Side (${
           serverErr instanceof Error ? serverErr.message : String(serverErr)
         }). Prosseguindo com consulta direta.`
@@ -891,7 +895,7 @@ export class NormsResolver {
       });
 
       if (chunks.length >= maxCandidateChunks) {
-        console.warn(
+        log.warn(
           `⚠️ [NormsResolver] Grande volume de normas (${chunks.length} chunks). RAG processará os ${maxCandidateChunks} chunks prioritários para manter a auditoria ágil sem interrupção.`
         );
       }
@@ -983,7 +987,7 @@ export class NormsResolver {
       }
 
       if (diagnostics.missingEmbeddingCount > 0) {
-        console.warn(
+        log.warn(
           `⚠️ [NormsResolver] Recuperação RAG resiliente: ${diagnostics.indexedChunksCount}/${activeChunks.length} chunks indexados. ${diagnostics.missingEmbeddingCount} chunks recém-inseridos estão pendentes de vetor. Prosseguindo auditoria com os ${candidates.length} chunks indexados disponíveis.`
         );
       }
@@ -1020,7 +1024,7 @@ export class NormsResolver {
           },
         }));
       } catch (error) {
-        console.warn(
+        log.warn(
           `[NormsResolver] Embedding local indisponível; contexto normativo não será ampliado: ${
             error instanceof Error ? error.message : String(error)
           }`
@@ -1045,7 +1049,7 @@ export class NormsResolver {
         ...(dbNorms.length > 0 && dbDiagnostics ? { diagnostics: dbDiagnostics } : {}),
       };
     } catch (error) {
-      console.warn(
+      log.warn(
         `⚠️ [NormsResolver] Recuperação semântica via embedding indisponível (${
           error instanceof Error ? error.message : String(error)
         }). Ativando fallback resiliente por relevância léxica e tags sobre os ${candidates.length} chunks disponíveis.`
@@ -1079,7 +1083,7 @@ export class NormsResolver {
   public static async resolveByTags(tags?: string[]): Promise<ResolvedNorm[]> {
     if (!tags || tags.length === 0) {
       // T31: Sem tags informadas, não assume arbitrariamente CFM; retorna array vazio para integridade do escopo
-      console.log('🔍 [NormsResolver] Nenhuma tag informada. Escopo regulatório mantido neutro/vazio.');
+      log.info('🔍 [NormsResolver] Nenhuma tag informada. Escopo regulatório mantido neutro/vazio.');
       return [];
     }
 
@@ -1089,7 +1093,7 @@ export class NormsResolver {
       ...cleanTags,
     ];
 
-    console.log(`🔍 [NormsResolver] Consultando normas no banco de dados para as tags: ${JSON.stringify(tags)}`);
+    log.info(`🔍 [NormsResolver] Consultando normas no banco de dados para as tags: ${JSON.stringify(tags)}`);
 
     const resolved: Map<string, ResolvedNorm> = new Map();
 
@@ -1118,7 +1122,7 @@ export class NormsResolver {
       },
     });
 
-    console.log(`📚 [NormsResolver] ${dbNorms.length} normas recuperadas das coleções 'norms' e 'norms_chunk'.`);
+    log.info(`📚 [NormsResolver] ${dbNorms.length} normas recuperadas das coleções 'norms' e 'norms_chunk'.`);
 
     for (const item of dbNorms) {
       const itemTags = item.tags || [];
@@ -1128,7 +1132,7 @@ export class NormsResolver {
       });
 
       if (isRevogada) {
-        console.log(`🚫 [NormsResolver] Norma desconsiderada da auditoria por estar revogada: "${item.normId}".`);
+        log.info(`🚫 [NormsResolver] Norma desconsiderada da auditoria por estar revogada: "${item.normId}".`);
         continue;
       }
 
@@ -1207,7 +1211,7 @@ export class NormsResolver {
                   fileContent.toLowerCase().includes('revogado expressamente') ||
                   fileContent.toLowerCase().includes('revogada expressamente');
                 if (isFileRevogado) {
-                  console.log(`🚫 [NormsResolver] Arquivo local ignorado por revogação expressa: ${fileName}`);
+                  log.info(`🚫 [NormsResolver] Arquivo local ignorado por revogação expressa: ${fileName}`);
                   continue;
                 }
 
@@ -1233,7 +1237,7 @@ export class NormsResolver {
     }
 
     const result = Array.from(resolved.values());
-    console.log(`⚖️ [NormsResolver] Total de ${result.length} normas ativas recuperadas dinamicamente para o contexto.`);
+    log.info(`⚖️ [NormsResolver] Total de ${result.length} normas ativas recuperadas dinamicamente para o contexto.`);
     return result;
   }
 

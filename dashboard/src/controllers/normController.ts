@@ -13,6 +13,10 @@ import { AIProviderFactory } from '../services/ai/aiProviderFactory.js';
 import { OllamaTaxonomyService } from '../services/ollamaTaxonomyService.js';
 import { TaxonomyInferenceInput } from '../services/deontologicalTaxonomyService.js';
 import { injectTraceCarrier } from '../shared/tracing.js';
+import { createLogger } from '../shared/logger.js';
+
+const log = createLogger('norm-controller');
+
 
 const crawlInputSchema = z.object({
   url: z.string().url('URL inválida'),
@@ -433,11 +437,11 @@ export class NormController {
           jobId: `norm-crawl-${jobId}`,
           attempts: 1,
         });
-        console.log(`📬 [NormController] Job de crawl de normas enfileirado no BullMQ: norm-crawl-${jobId}`);
+        log.info(`📬 [NormController] Job de crawl de normas enfileirado no BullMQ: norm-crawl-${jobId}`);
       } catch (queueErr: any) {
-        console.warn(`⚠️ [NormController] Redis em fallback (${queueErr.message}). Executando crawl diretamente...`);
+        log.warn(`⚠️ [NormController] Redis em fallback (${queueErr.message}). Executando crawl diretamente...`);
         void LegalNormCrawlerService.executeCrawlJob(crawlPayload).catch((err: any) => {
-          console.error(`❌ [Crawl ${jobId}] Falha geral do job: ${err.message}`);
+          log.error(`❌ [Crawl ${jobId}] Falha geral do job: ${err.message}`);
         });
       }
 
@@ -535,7 +539,7 @@ export class NormController {
       try {
         activeModel = await AIProviderFactory.getActiveModelConfig();
       } catch (err) {
-        console.warn('[NormController] Não foi possível carregar modelo ativo da factory:', err);
+        log.warn({ err }, '[NormController] Não foi possível carregar modelo ativo da factory');
       }
 
       // 2. Prepara o input da norma com a lógica de --clean (currentTags vazio para recalcular sem resquício)

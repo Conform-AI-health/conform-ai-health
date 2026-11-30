@@ -9,6 +9,7 @@ import { injectTraceCarrier } from '../shared/tracing.js';
 import { resolveClientByIdOrUrl } from '../shared/clientIdentityResolver.js';
 import { AIInvocationCacheService } from './ai/aiInvocationCache.js';
 import { Role } from '@prisma/client';
+import { TenantScope, assertTenantScope } from '../shared/tenantScope.js';
 
 export class AgentService {
   /**
@@ -43,8 +44,9 @@ export class AgentService {
     page?: number | null;
     limit?: number | null;
     paginate?: boolean;
-    currentUser?: { role: string; clientId?: string | null };
+    currentUser: TenantScope | undefined;
   }) {
+    assertTenantScope(params.currentUser);
     const isClient = params.currentUser?.role === Role.CLIENT;
     const isVisitor = params.currentUser?.role === Role.VIEWER;
     const where: any = isClient
@@ -93,7 +95,8 @@ export class AgentService {
   /**
    * Detalhes de um módulo por ID
    */
-  public static async getModuleById(id: string, currentUser?: { role: string; clientId?: string | null }) {
+  public static async getModuleById(id: string, currentUser: TenantScope | undefined) {
+    assertTenantScope(currentUser);
     const mod = await AgentRepository.findById(id);
     if (!mod) {
       throw new Error('AGENT_NOT_FOUND');
@@ -243,8 +246,9 @@ export class AgentService {
       authUsername?: string | null;
       authPassword?: string | null;
     },
-    currentUser?: { role: string; clientId?: string | null }
+    currentUser: TenantScope | undefined
   ) {
+    assertTenantScope(currentUser);
     const mod = await AgentRepository.findById(agentModuleId);
     if (!mod) {
       throw new Error('AGENT_NOT_FOUND');

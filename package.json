@@ -12,7 +12,7 @@
     "dev:web": "npm --prefix dashboard-web run dev",
     "build": "npm --prefix dashboard run build && npm --prefix dashboard-web run build",
     "typecheck": "npm --prefix dashboard run typecheck && npm --prefix dashboard-web run typecheck",
-    "lint": "eslint . --max-warnings=1133",
+    "lint": "eslint . --max-warnings=978",
     "test": "npm --prefix dashboard test && npm --prefix dashboard-web test",
     "prisma:generate": "npm --prefix dashboard run prisma:generate",
     "prisma:seed": "npm --prefix dashboard run prisma:seed"

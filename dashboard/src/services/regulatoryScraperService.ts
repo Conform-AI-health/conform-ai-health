@@ -11,6 +11,10 @@ import { validateSafeUrlAsync } from '../shared/security.js';
 import { TextEncodingSanitizer } from '../shared/textEncodingSanitizer.js';
 import { generateSemanticChunks, RagMetadataSchema, DocumentoNormativoRagSchema } from './smartScraperService.js';
 import { SemanticEmbeddingService } from './semanticEmbeddingService.js';
+import { createLogger } from '../shared/logger.js';
+
+const log = createLogger('regulatory-scraper');
+
 
 export interface RegulatoryScrapeOptions {
   urlAlvo: string;
@@ -153,13 +157,13 @@ export class RegulatoryScraperService {
     const correlationId = `reg-scrape-${Date.now()}`;
     const cleanUrl = options.urlAlvo?.trim();
 
-    console.log(`🧭 [RegulatoryScraperService] Iniciando varredura regulatória em: ${cleanUrl}`);
+    log.info(`🧭 [RegulatoryScraperService] Iniciando varredura regulatória em: ${cleanUrl}`);
 
     // 1. Validação Anti-SSRF rigorosa mandatória
     const ssrfCheck = await validateSafeUrlAsync(cleanUrl);
     if (!ssrfCheck.safe) {
       const errorMsg = `[SSRF Bloqueado] Destino regulatório rejeitado por segurança: ${ssrfCheck.reason}`;
-      console.error(`🛡️ [RegulatoryScraperService] ${errorMsg}`);
+      log.error(`🛡️ [RegulatoryScraperService] ${errorMsg}`);
       throw new Error(errorMsg);
     }
 
@@ -210,13 +214,13 @@ export class RegulatoryScraperService {
                 collectedRawDocuments.push(...subRes.data.extract);
               }
             } catch (deepErr: any) {
-              console.warn(`⚠️ [RegulatoryScraperService] Submenu ${sub.url} falhou: ${deepErr.message}`);
+              log.warn(`⚠️ [RegulatoryScraperService] Submenu ${sub.url} falhou: ${deepErr.message}`);
             }
           }
         }
       }
     } catch (apiErr: any) {
-      console.warn(`⚠️ [RegulatoryScraperService] Chamada Firecrawl API falhou (${apiErr.message}). Utilizando fallback nativo.`);
+      log.warn(`⚠️ [RegulatoryScraperService] Chamada Firecrawl API falhou (${apiErr.message}). Utilizando fallback nativo.`);
     }
 
     // 4. Sanitização e Validação dos Documentos Capturados
@@ -282,7 +286,7 @@ export class RegulatoryScraperService {
 
       if (existingNorm) {
         existingNormsCount++;
-        console.log(`ℹ️ [RegulatoryScraperService] Norma já cadastrada na coleção 'norms': ${doc.normCode}`);
+        log.info(`ℹ️ [RegulatoryScraperService] Norma já cadastrada na coleção 'norms': ${doc.normCode}`);
         continue;
       }
 
@@ -386,7 +390,7 @@ export class RegulatoryScraperService {
 
       newNorms.push(doc);
       persistedRecordIds.push(createdNorm.id);
-      console.log(`✨ [RegulatoryScraperService:RAG] Nova norma mestre salva em 'norms' [ID: ${createdNorm.id}] com ${chunks.length} chunks em 'norms_chunk'`);
+      log.info(`✨ [RegulatoryScraperService:RAG] Nova norma mestre salva em 'norms' [ID: ${createdNorm.id}] com ${chunks.length} chunks em 'norms_chunk'`);
     }
 
     const executionTimeMs = Date.now() - startTime;
@@ -407,9 +411,9 @@ export class RegulatoryScraperService {
           subject,
           html: body,
         });
-        console.log(`📧 [RegulatoryScraperService] E-mail de notificação de novas normas enviado para: ${options.notificationEmail}`);
+        log.info(`📧 [RegulatoryScraperService] E-mail de notificação de novas normas enviado para: ${options.notificationEmail}`);
       } catch (mailErr: any) {
-        console.warn(`⚠️ [RegulatoryScraperService] Falha ao enviar e-mail regulatório: ${mailErr.message}`);
+        log.warn(`⚠️ [RegulatoryScraperService] Falha ao enviar e-mail regulatório: ${mailErr.message}`);
       }
     }
 

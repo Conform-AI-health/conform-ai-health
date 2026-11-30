@@ -11,6 +11,10 @@ import {
   validateContentHasTagAndLawData as validateContentTagAndLaw,
   isExplicitlyRevokedNorm as isExplicitlyRevokedNormShared,
 } from '../shared/normTopics.js';
+import { createLogger } from '../shared/logger.js';
+
+const log = createLogger('scraper');
+
 
 export type NavigationOrigin =
   | 'INITIAL'
@@ -350,7 +354,7 @@ export class ScraperService {
    * Baixa e extrai texto de documentos regulatórios em formato PDF (ex: Leis do Senado, Resoluções CFM, ANVISA)
    */
   public static async scrapePdf(url: string, customTags?: string[]): Promise<ScrapeResult> {
-    console.log(`📑 [Scraper PDF] Baixando e extraindo documento PDF oficial: ${url}`);
+    log.info(`📑 [Scraper PDF] Baixando e extraindo documento PDF oficial: ${url}`);
 
     const headers: Record<string, string> = {
       'User-Agent': DEFAULT_BROWSER_HEADERS['User-Agent'],
@@ -382,7 +386,7 @@ export class ScraperService {
         // Tenta resolução automática via espelho canônico aberto oficial (ex: Planalto para LGPD)
         const mirror = this.resolveCanonicalMirror(url);
         if (mirror.hasMirror && mirror.mirrorUrl) {
-          console.info(`🔄 [Scraper PDF] Portal com WAF/desafio. Redirecionando transparentemente para o repositório oficial aberto: ${mirror.mirrorUrl}`);
+          log.info(`🔄 [Scraper PDF] Portal com WAF/desafio. Redirecionando transparentemente para o repositório oficial aberto: ${mirror.mirrorUrl}`);
           const mirrorRes = await this.scrape(mirror.mirrorUrl, 'CHEERIO');
           if (mirror.canonicalTitle) {
             mirrorRes.title = mirror.canonicalTitle;
@@ -409,7 +413,7 @@ export class ScraperService {
 
       // Se a URL com .pdf na verdade retornou uma página HTML válida (ex: landing page de download)
       if (textSnippet.includes('<html') || textSnippet.includes('<!DOCTYPE')) {
-        console.info(`[Scraper PDF] URL retornou página HTML em vez de binário PDF puro. Processando via Cheerio...`);
+        log.info(`[Scraper PDF] URL retornou página HTML em vez de binário PDF puro. Processando via Cheerio...`);
         return this.processHtml(url, buffer.toString('utf-8'), 'CHEERIO');
       }
 
@@ -436,7 +440,7 @@ export class ScraperService {
 
       await parser.destroy();
     } catch (err: any) {
-      console.warn(`[Scraper PDF] Falha na extração de texto via PDFParse: ${err.message}`);
+      log.warn(`[Scraper PDF] Falha na extração de texto via PDFParse: ${err.message}`);
       throw new Error(`Falha ao ler conteúdo textual do PDF: ${err.message}`);
     }
 
@@ -548,7 +552,7 @@ export class ScraperService {
     const { owner, repo, branch = 'main', path = '' } = treeInfo;
     const apiUrl = `https://api.github.com/repos/${owner}/${repo}/contents/${path}?ref=${branch}`;
 
-    console.log(`📂 [Scraper] Varrendo diretório GitHub via API: ${apiUrl}`);
+    log.info(`📂 [Scraper] Varrendo diretório GitHub via API: ${apiUrl}`);
 
     const ghHeaders: Record<string, string> = {
       'User-Agent': 'ConformIA-Regulatory-Auditor (Health Deontology)',
@@ -577,7 +581,7 @@ export class ScraperService {
       throw new Error('Nenhum arquivo de documento elegível foi encontrado neste diretório.');
     }
 
-    console.log(`📄 [Scraper] Encontrados ${files.length} arquivos no diretório GitHub. Baixando e processando...`);
+    log.info(`📄 [Scraper] Encontrados ${files.length} arquivos no diretório GitHub. Baixando e processando...`);
 
     const results: ScrapeResult[] = [];
 
@@ -629,7 +633,7 @@ export class ScraperService {
             extractedEntities,
           } as ScrapeResult;
         } catch (err: any) {
-          console.warn(`[Scraper] Erro ao baixar arquivo ${fileItem.name}: ${err.message}`);
+          log.warn(`[Scraper] Erro ao baixar arquivo ${fileItem.name}: ${err.message}`);
           return null;
         }
       });
@@ -652,7 +656,7 @@ export class ScraperService {
     customTags?: string[],
     mode?: ExtractionMode
   ): Promise<ScrapeResult[]> {
-    console.log(`📰 [Scraper DOU] Varrendo Diário Oficial da União: ${targetUrl}`);
+    log.info(`📰 [Scraper DOU] Varrendo Diário Oficial da União: ${targetUrl}`);
 
     let parsedUrl: URL;
     try {
@@ -678,7 +682,7 @@ export class ScraperService {
       const resp = await safeHttpGet(targetUrl, { headers, timeout: 25000 });
       rawHtml = typeof resp.data === 'string' ? resp.data : JSON.stringify(resp.data);
     } catch (err: any) {
-      console.warn(`[Scraper DOU] Falha na requisição HTTP direta (${err.message}).`);
+      log.warn(`[Scraper DOU] Falha na requisição HTTP direta (${err.message}).`);
       throw new Error(`Falha ao acessar edição do Diário Oficial da União: ${err.message}`);
     }
 
@@ -719,7 +723,7 @@ export class ScraperService {
 
     // 2. Se jsonArray foi localizado, processa cada ato como um documento individual
     if (items.length > 0) {
-      console.log(`📄 [Scraper DOU] ${items.length} matérias identificadas no payload jsonArray.`);
+      log.info(`📄 [Scraper DOU] ${items.length} matérias identificadas no payload jsonArray.`);
 
       let filtered = items;
       if (orgParam) {
@@ -740,7 +744,7 @@ export class ScraperService {
         if (sub.length > 0) filtered = sub;
       }
 
-      console.log(`🎯 [Scraper DOU] ${filtered.length} matérias selecionadas após filtros de órgão e ato.`);
+      log.info(`🎯 [Scraper DOU] ${filtered.length} matérias selecionadas após filtros de órgão e ato.`);
 
       const results: ScrapeResult[] = [];
       const toProcess = filtered.slice(0, 50); // Limite de até 50 atos por varredura
@@ -815,7 +819,7 @@ export class ScraperService {
     }
 
     // 3. Fallback no DOM: Se jsonArray não estiver presente, varre links de matérias no HTML e paginação
-    console.log('[Scraper DOU] Varrendo links de matérias no HTML e paginação...');
+    log.info('[Scraper DOU] Varrendo links de matérias no HTML e paginação...');
     const discoveredLinks: { url: string; title: string }[] = [];
 
     $('a[href*="/web/dou/-/"], a[href*="/en/web/dou/-/"]').each((_, el) => {
@@ -854,7 +858,7 @@ export class ScraperService {
 
     // Se encontrou links de matérias, baixa individualmente cada uma
     if (discoveredLinks.length > 0) {
-      console.log(`🔗 [Scraper DOU] Encontrados ${discoveredLinks.length} links de matérias individuais.`);
+      log.info(`🔗 [Scraper DOU] Encontrados ${discoveredLinks.length} links de matérias individuais.`);
       const results: ScrapeResult[] = [];
       const toFetch = discoveredLinks.slice(0, 30);
 
@@ -870,7 +874,7 @@ export class ScraperService {
           }
           results.push(processed);
         } catch (e: any) {
-          console.warn(`[Scraper DOU] Falha ao baixar matéria ${linkItem.url}: ${e.message}`);
+          log.warn(`[Scraper DOU] Falha ao baixar matéria ${linkItem.url}: ${e.message}`);
         }
       }
 
@@ -878,7 +882,7 @@ export class ScraperService {
     }
 
     // 4. Se nenhum ato específico foi localizado, processa a página como documento único
-    console.log('[Scraper DOU] Nenhuma matéria individual identificada separadamente. Retornando página integral.');
+    log.info('[Scraper DOU] Nenhuma matéria individual identificada separadamente. Retornando página integral.');
     return [this.processHtml(targetUrl, rawHtml, 'CHEERIO')];
   }
 
@@ -890,7 +894,7 @@ export class ScraperService {
     customTags?: string[],
     mode?: ExtractionMode
   ): Promise<ScrapeResult[]> {
-    console.log(`🌐 [MultiDoc Scraper] Analisando listagem, submenus e paginação: ${targetUrl}`);
+    log.info(`🌐 [MultiDoc Scraper] Analisando listagem, submenus e paginação: ${targetUrl}`);
 
     const headers: Record<string, string> = {
       'User-Agent':
@@ -987,7 +991,7 @@ export class ScraperService {
         } catch (e) {}
       }
 
-      console.log(`📚 [MultiDoc Scraper] Total de ${discoveredLinks.length} documentos individuais identificados na listagem.`);
+      log.info(`📚 [MultiDoc Scraper] Total de ${discoveredLinks.length} documentos individuais identificados na listagem.`);
 
       const results: ScrapeResult[] = [];
       const toFetch = discoveredLinks.slice(0, 40);
@@ -1012,7 +1016,7 @@ export class ScraperService {
             results.push(docRes);
           }
         } catch (err: any) {
-          console.warn(`[MultiDoc Scraper] Falha ao extrair documento ${item.url}: ${err.message}`);
+          log.warn(`[MultiDoc Scraper] Falha ao extrair documento ${item.url}: ${err.message}`);
         }
       }
 
@@ -1056,7 +1060,7 @@ export class ScraperService {
         return multiResults;
       }
     } catch (err: any) {
-      console.warn(`[Scraper] Falha na análise multi-documento (${err.message}), fallback para scrape simples.`);
+      log.warn(`[Scraper] Falha na análise multi-documento (${err.message}), fallback para scrape simples.`);
     }
 
     // 5. Página Única Tradicional
@@ -1101,7 +1105,7 @@ export class ScraperService {
           return await this.scrapeWithCheerio(url, auth);
       }
     } catch (error: any) {
-      console.warn(`[Scraper] Falha no modo ${selectedMode} (${error.message}). Tentando fallback para Cheerio/HTTP...`);
+      log.warn(`[Scraper] Falha no modo ${selectedMode} (${error.message}). Tentando fallback para Cheerio/HTTP...`);
       return await this.scrapeWithCheerio(url, auth);
     }
   }
@@ -1444,7 +1448,7 @@ export class ScraperService {
 
     const authSuccess = !!(auth?.username && auth?.password && response.status >= 200 && response.status < 400);
     if (authSuccess) {
-      console.log(`✅ [Cheerio] [AUTH_SUCCESS] HTTP Basic Auth autorizada concluída com sucesso para: ${url} (Status: ${response.status})`);
+      log.info(`✅ [Cheerio] [AUTH_SUCCESS] HTTP Basic Auth autorizada concluída com sucesso para: ${url} (Status: ${response.status})`);
       await this.emitTelemetryEvent({
         type: 'AUTH_SUCCESS',
         loginUrl: url,
@@ -1733,7 +1737,7 @@ export class ScraperService {
           if (passwordInput) {
             loginDetected = true;
             const initialUrl = page.url();
-            console.log(`🔐 [Puppeteer] Formulário de login detectado para ${url}. Submetendo credenciais autorizadas...`);
+            log.info(`🔐 [Puppeteer] Formulário de login detectado para ${url}. Submetendo credenciais autorizadas...`);
 
             // Monitora respostas de APIs de autenticação AJAX (ex.: POST /api/entrar com { ok, redirect, message })
             let apiAuthJson: { status: number; ok?: boolean; redirect?: string; message?: string } | null = null;
@@ -1919,7 +1923,7 @@ export class ScraperService {
             if (!explicitApiRejected && (!remainingPasswordInput || postLoginUrl !== initialUrl)) {
               authSuccess = true;
               authenticatedEntryUrl = postLoginUrl;
-              console.log(
+              log.info(
                 `✅ [Puppeteer] [AUTH_SUCCESS] Login efetuado com sucesso na página autorizada: ${postLoginUrl} (Usuário: ${auth.username})`
               );
               await this.emitTelemetryEvent({
@@ -1937,7 +1941,7 @@ export class ScraperService {
                 domAlertError ||
                 'Credenciais recusadas ou formulário de login permaneceu ativo';
               authErrorReason = failureReason;
-              console.warn(
+              log.warn(
                 `⚠️ [Puppeteer] Login recusado/incompleto em ${url}: ${failureReason}`
               );
               await this.emitTelemetryEvent({
@@ -1964,7 +1968,7 @@ export class ScraperService {
             });
           }
         } catch (formAuthErr: any) {
-          console.warn(`[Puppeteer] Tentativa de submissão de formulário de login: ${formAuthErr.message}`);
+          log.warn(`[Puppeteer] Tentativa de submissão de formulário de login: ${formAuthErr.message}`);
           await this.emitTelemetryEvent({
             type: 'AUTH_FAILED',
             loginUrl: url,
@@ -2112,7 +2116,7 @@ export class ScraperService {
             return null;
           })
           .catch((evalErr: any) => {
-            console.warn(`[Puppeteer] Erro ao inspecionar gate de confirmação: ${evalErr.message}`);
+            log.warn(`[Puppeteer] Erro ao inspecionar gate de confirmação: ${evalErr.message}`);
             return null;
           });
 
@@ -2138,7 +2142,7 @@ export class ScraperService {
           );
           if (!targetBtn) return { clicked: false };
 
-          console.log(
+          log.info(
             `✅ [Puppeteer] [CONFIRMATION_CLICK] Acionando botão de confirmação "${gateMeta.label}" em ${fromUrl}`
           );
 
@@ -2222,7 +2226,7 @@ export class ScraperService {
             navigatedOrChanged: toUrl !== fromUrl || afterHtmlSig !== beforeHtmlSig,
           };
         } catch (confirmErr: any) {
-          console.warn(
+          log.warn(
             `⚠️ [Puppeteer] Falha ao clicar botão de confirmação "${gateMeta.label}": ${confirmErr.message}`
           );
           return { clicked: false };
@@ -2467,7 +2471,7 @@ export class ScraperService {
         }
 
         try {
-          console.log(
+          log.info(
             `🧭 [Puppeteer] [NAVIGATION] Varrendo tela [${collectedPages.length + 1}/${collectedPages.length + 1 + queue.length}] (${nextItem.origin}): ${nextUrl}`
           );
           let subResp: any = null;
@@ -2587,7 +2591,7 @@ export class ScraperService {
             timestamp: new Date().toISOString(),
           });
         } catch (subErr: any) {
-          console.warn(`⚠️ [Puppeteer] Falha ao varrer subpágina ${nextUrl}: ${subErr.message}`);
+          log.warn(`⚠️ [Puppeteer] Falha ao varrer subpágina ${nextUrl}: ${subErr.message}`);
           await this.emitTelemetryEvent({
             type: 'NAVIGATION_WARN',
             url: nextUrl,
@@ -2624,7 +2628,7 @@ export class ScraperService {
       if (err.message && err.message.includes('SSRF bloqueado')) {
         throw err;
       }
-      console.warn('[Puppeteer] Falha na execução headless, recorrendo ao Cheerio:', err.message);
+      log.warn({ error: err.message }, '[Puppeteer] Falha na execução headless, recorrendo ao Cheerio');
       return await this.scrapeWithCheerio(url, auth);
     }
   }
@@ -2639,7 +2643,7 @@ export class ScraperService {
     }
 
     if (!env.FIRECRAWL_API_KEY) {
-      console.info('[Firecrawl] Chave não configurada, executando Cheerio otimizado.');
+      log.info('[Firecrawl] Chave não configurada, executando Cheerio otimizado.');
       return await this.scrapeWithCheerio(url);
     }
 
@@ -2662,7 +2666,7 @@ export class ScraperService {
 
       return this.processHtml(url, html || markdown, 'FIRECRAWL', markdown);
     } catch (err: any) {
-      console.warn('[Firecrawl] Falha na chamada da API Firecrawl, fallback para Cheerio:', err.message);
+      log.warn({ error: err.message }, '[Firecrawl] Falha na chamada da API Firecrawl, fallback para Cheerio');
       return await this.scrapeWithCheerio(url);
     }
   }
@@ -2692,7 +2696,7 @@ export class ScraperService {
       const content = response.data?.content || '';
       return this.processHtml(url, content, 'MCP');
     } catch (err: any) {
-      console.warn('[MCP] Falha na chamada MCP, fallback para Cheerio:', err.message);
+      log.warn({ error: err.message }, '[MCP] Falha na chamada MCP, fallback para Cheerio');
       return await this.scrapeWithCheerio(url);
     }
   }

@@ -4,6 +4,10 @@ import { prisma } from '../config/prisma.js';
 import { NormChunk } from '../data/normsCatalog.js';
 import { ScrapeResult } from '../services/scraperService.js';
 import { ReconciliationOutput, violationSchema } from '../services/reconciliationEngine.js';
+import { createLogger } from './logger.js';
+
+const log = createLogger('ai-guardrails');
+
 
 export type HallucinationType =
   | 'UNGROUNDED_NORM'
@@ -524,7 +528,7 @@ ${sanitized}
 
     // 4. Observabilidade & Registro Operacional se houve alucinações interceptadas
     if (interceptedIncidents.length > 0) {
-      console.warn(`🛡️ [AIGuardrails] ${interceptedIncidents.length} alucinação(ões) interceptada(s) para ${scrape.url}`);
+      log.warn(`🛡️ [AIGuardrails] ${interceptedIncidents.length} alucinação(ões) interceptada(s) para ${scrape.url}`);
       try {
         await prisma.systemLog.create({
           data: {
@@ -548,7 +552,7 @@ ${sanitized}
           },
         });
       } catch (logErr: any) {
-        console.warn(`[AIGuardrails] Aviso ao registrar log de guardrails: ${logErr.message}`);
+        log.warn(`[AIGuardrails] Aviso ao registrar log de guardrails: ${logErr.message}`);
       }
     }
 

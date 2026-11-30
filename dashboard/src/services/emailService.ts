@@ -1,6 +1,10 @@
 import { Resend } from 'resend';
 import { env } from '../config/env.js';
 import { splitExecutiveSummaryParagraphs } from '../shared/executiveSummaryFormatter.js';
+import { createLogger } from '../shared/logger.js';
+
+const log = createLogger('email');
+
 
 export interface AuditReportEmailData {
   id: string;
@@ -99,10 +103,10 @@ export class EmailService {
 
     if (!client) {
       if (env.NODE_ENV === 'test') {
-        console.log(`📧 [EmailService:MOCK] Link de recuperação para ${to}: ${resetUrl}`);
+        log.info(`📧 [EmailService:MOCK] Link de recuperação para ${to}: ${resetUrl}`);
         return { success: true, mocked: true };
       }
-      console.warn(`⚠️ [EmailService] RESEND_API_KEY ausente. E-mail de redefinição não enviado para ${to}`);
+      log.warn(`⚠️ [EmailService] RESEND_API_KEY ausente. E-mail de redefinição não enviado para ${to}`);
       return { success: false, mocked: true, error: 'Chave RESEND_API_KEY não configurada no ambiente.' };
     }
 
@@ -120,7 +124,7 @@ export class EmailService {
           response.error.message?.toLowerCase().includes('domain is not verified') &&
           !env.EMAIL_FROM.includes('onboarding@resend.dev')
         ) {
-          console.warn(`⚠️ [EmailService] Domínio em '${env.EMAIL_FROM}' não está verificado no Resend. Tentando fallback para 'Conform.AI <onboarding@resend.dev>'...`);
+          log.warn(`⚠️ [EmailService] Domínio em '${env.EMAIL_FROM}' não está verificado no Resend. Tentando fallback para 'Conform.AI <onboarding@resend.dev>'...`);
           const fallbackRes = await client.emails.send({
             from: 'Conform.AI <onboarding@resend.dev>',
             to: [to],
@@ -129,12 +133,12 @@ export class EmailService {
           });
 
           if (!fallbackRes.error && fallbackRes.data?.id) {
-            console.log(`📧 [EmailService] E-mail de redefinição enviado via fallback (onboarding@resend.dev) para ${to} | ID: ${fallbackRes.data.id}`);
+            log.info(`📧 [EmailService] E-mail de redefinição enviado via fallback (onboarding@resend.dev) para ${to} | ID: ${fallbackRes.data.id}`);
             return { success: true, messageId: fallbackRes.data.id };
           }
         }
 
-        console.error(`❌ [EmailService] Resend API retornou erro para ${to}:`, response.error);
+        log.error({ err: response.error }, `❌ [EmailService] Resend API retornou erro para ${to}`);
         return { success: false, error: response.error.message || JSON.stringify(response.error) };
       }
 
@@ -142,10 +146,10 @@ export class EmailService {
         return { success: false, error: 'ID da mensagem não retornado pela Resend API.' };
       }
 
-      console.log(`📧 [EmailService] E-mail de redefinição enviado via Resend para ${to} | ID: ${response.data.id}`);
+      log.info(`📧 [EmailService] E-mail de redefinição enviado via Resend para ${to} | ID: ${response.data.id}`);
       return { success: true, messageId: response.data.id };
     } catch (err: any) {
-      console.error(`❌ [EmailService] Erro ao enviar e-mail via Resend para ${to}:`, err.message);
+      log.error({ error: err.message }, `❌ [EmailService] Erro ao enviar e-mail via Resend para ${to}`);
       return { success: false, error: err.message };
     }
   }
@@ -161,7 +165,7 @@ export class EmailService {
     // Bloqueia tentativas de envio para endereço nulo, vazio ou fallback mock inseguro (T08)
     if (!to || to.trim() === '' || to.toLowerCase().includes('contato@clinica.com')) {
       const errorMsg = `E-mail de destino inválido ou mock genérico proibido (${to || 'vazio'})`;
-      console.warn(`⚠️ [EmailService] Envio de laudo ignorado: ${errorMsg}.`);
+      log.warn(`⚠️ [EmailService] Envio de laudo ignorado: ${errorMsg}.`);
       return { success: false, error: errorMsg };
     }
     const reportUrl = `${env.FRONTEND_URL}/reports`;
@@ -263,10 +267,10 @@ export class EmailService {
 
     if (!client) {
       if (env.NODE_ENV === 'test') {
-        console.log(`📧 [EmailService:MOCK] Notificação de laudo para ${to} (Score: ${report.score}%, Veredito: ${report.verdict})`);
+        log.info(`📧 [EmailService:MOCK] Notificação de laudo para ${to} (Score: ${report.score}%, Veredito: ${report.verdict})`);
         return { success: true, mocked: true, messageId: `mock-msg-${Date.now()}` };
       }
-      console.warn(`⚠️ [EmailService] RESEND_API_KEY ausente. Notificação de laudo não enviada para ${to}`);
+      log.warn(`⚠️ [EmailService] RESEND_API_KEY ausente. Notificação de laudo não enviada para ${to}`);
       return { success: false, mocked: true, error: 'Chave RESEND_API_KEY não configurada no ambiente. E-mail real não enviado.' };
     }
 
@@ -284,7 +288,7 @@ export class EmailService {
           response.error.message?.toLowerCase().includes('domain is not verified') &&
           !env.EMAIL_FROM.includes('onboarding@resend.dev')
         ) {
-          console.warn(`⚠️ [EmailService] Domínio em '${env.EMAIL_FROM}' não está verificado no Resend. Tentando fallback para 'Conform.AI <onboarding@resend.dev>'...`);
+          log.warn(`⚠️ [EmailService] Domínio em '${env.EMAIL_FROM}' não está verificado no Resend. Tentando fallback para 'Conform.AI <onboarding@resend.dev>'...`);
           const fallbackRes = await client.emails.send({
             from: 'Conform.AI <onboarding@resend.dev>',
             to: [to],
@@ -293,12 +297,12 @@ export class EmailService {
           });
 
           if (!fallbackRes.error && fallbackRes.data?.id) {
-            console.log(`📧 [EmailService] Notificação de laudo enviada com sucesso via fallback (onboarding@resend.dev) para ${to} | ID: ${fallbackRes.data.id}`);
+            log.info(`📧 [EmailService] Notificação de laudo enviada com sucesso via fallback (onboarding@resend.dev) para ${to} | ID: ${fallbackRes.data.id}`);
             return { success: true, messageId: fallbackRes.data.id };
           }
         }
 
-        console.error(`❌ [EmailService] Resend API retornou erro para ${to}:`, response.error);
+        log.error({ err: response.error }, `❌ [EmailService] Resend API retornou erro para ${to}`);
         return { success: false, error: response.error.message || JSON.stringify(response.error) };
       }
 
@@ -306,10 +310,10 @@ export class EmailService {
         return { success: false, error: 'ID da mensagem não retornado pela Resend API.' };
       }
 
-      console.log(`📧 [EmailService] Notificação de laudo enviada via Resend para ${to} | ID: ${response.data.id}`);
+      log.info(`📧 [EmailService] Notificação de laudo enviada via Resend para ${to} | ID: ${response.data.id}`);
       return { success: true, messageId: response.data.id };
     } catch (err: any) {
-      console.error(`❌ [EmailService] Erro ao enviar laudo via Resend para ${to}:`, err.message);
+      log.error({ error: err.message }, `❌ [EmailService] Erro ao enviar laudo via Resend para ${to}`);
       return { success: false, error: err.message || 'Falha de conexão com provedor de e-mail' };
     }
   }
@@ -330,7 +334,7 @@ export class EmailService {
     const client = this.getClient();
     if (!client) {
       if (env.NODE_ENV === 'test') {
-        console.log(`📧 [EmailService:MOCK] E-mail enviado para ${to} (Assunto: ${subject})`);
+        log.info(`📧 [EmailService:MOCK] E-mail enviado para ${to} (Assunto: ${subject})`);
         return { success: true, mocked: true, messageId: `mock-msg-${Date.now()}` };
       }
       return { success: false, mocked: true, error: 'RESEND_API_KEY não configurada' };

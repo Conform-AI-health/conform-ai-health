@@ -5,6 +5,9 @@ import { prisma } from '../config/prisma.js';
 import { createLogger } from './logger.js';
 import { NORMS_CATALOG } from '../data/normsCatalog.js';
 
+const migrationLogger = createLogger('auto-migrate');
+
+
 function getCatalogNormIdentifier(source: string, normCode: string, fallbackId: string): {
   normId: string;
   type: string;
@@ -158,11 +161,11 @@ async function seedNormsCatalog(): Promise<void> {
   );
   await prisma.scrapedPage.deleteMany({ where: { url: { in: obsoleteCatalogUrls } } });
 
-  console.log(
+  migrationLogger.info(
     `📚 [Seed] ${seededNorms} documento(s) e ${seededChunks} chunk(s) do catálogo provisionados em norms/norms_chunk.`
   );
   if (seededChunks > 0) {
-    console.warn('[Seed] Os chunks novos estão pendentes de embedding semântico. Execute `npm run rag:reindex` no dashboard.');
+    migrationLogger.warn('[Seed] Os chunks novos estão pendentes de embedding semântico. Execute `npm run rag:reindex` no dashboard.');
   }
 }
 
@@ -229,19 +232,18 @@ export async function ensurePerformanceIndexes(): Promise<void> {
             },
           ],
         });
-        console.log(`⚡ [Migration] Índice Atlas Vector Search "${vectorIdxName}" provisionado em norms_chunk.`);
+        migrationLogger.info(`⚡ [Migration] Índice Atlas Vector Search "${vectorIdxName}" provisionado em norms_chunk.`);
       }
     } catch {
       // Cluster MongoDB sem Atlas Search ou índice já em criação; fallback Server-Side $reduce permanece ativo
     }
 
-    console.log('⚡ [Migration] Índices de performance de RAG (norms / norms_chunk) verificados com sucesso.');
+    migrationLogger.info('⚡ [Migration] Índices de performance de RAG (norms / norms_chunk) verificados com sucesso.');
   } catch (err: any) {
-    console.warn(`⚠️ [Migration] Aviso ao garantir índices de RAG: ${err.message}`);
+    migrationLogger.warn(`⚠️ [Migration] Aviso ao garantir índices de RAG: ${err.message}`);
   }
 }
 
-const migrationLogger = createLogger('auto-migrate');
 
 export const SYSTEM_LOG_TTL_INDEX_NAME = 'idx_system_logs_ttl';
 
@@ -288,7 +290,7 @@ export async function ensureSystemLogRetention(retentionDays = env.SYSTEM_LOG_RE
  * 1. Executa migrações de dados, normalizações de schema e autocura estrutural (C03)
  */
 export async function runDatabaseMigrations(): Promise<void> {
-  console.log('🔄 [Migration] Verificando e aplicando migrações estruturais no MongoDB...');
+  migrationLogger.info('🔄 [Migration] Verificando e aplicando migrações estruturais no MongoDB...');
   await ensurePerformanceIndexes();
   await ensureSystemLogRetention();
 
@@ -308,7 +310,7 @@ export async function runDatabaseMigrations(): Promise<void> {
     });
   }
   if (agentsWithoutCode.length > 0) {
-    console.log(`🛡️ [Migration] ${agentsWithoutCode.length} Módulo(s) de Agente legados sanitizados com slugs válidos.`);
+    migrationLogger.info(`🛡️ [Migration] ${agentsWithoutCode.length} Módulo(s) de Agente legados sanitizados com slugs válidos.`);
   }
 
   // 1.2 Atualizar Clientes e Módulos com datas nulas (createdAt / updatedAt)
@@ -329,7 +331,7 @@ export async function runDatabaseMigrations(): Promise<void> {
     });
   }
   if (clientsWithoutDates.length > 0) {
-    console.log(`🛡️ [Migration] ${clientsWithoutDates.length} Cliente(s) legados sanitizados com timestamps válidos.`);
+    migrationLogger.info(`🛡️ [Migration] ${clientsWithoutDates.length} Cliente(s) legados sanitizados com timestamps válidos.`);
   }
 
   // 1.3 Verificação de conformidade da coleção 'scraped_pages' (T27)
@@ -347,7 +349,7 @@ export async function runDatabaseMigrations(): Promise<void> {
   });
 
   if (countClinicPages > 0) {
-    console.log(`ℹ️ [Migration:T27] ${countClinicPages} página(s) de clínica detectadas em scraped_pages. Execute 'npm run db:cleanup' para higienização manual com backup.`);
+    migrationLogger.info(`ℹ️ [Migration:T27] ${countClinicPages} página(s) de clínica detectadas em scraped_pages. Execute 'npm run db:cleanup' para higienização manual com backup.`);
   }
 
   // C03: NUNCA associar laudos antigos a clientes arbitrários nem injetar URLs fictícias.
@@ -358,7 +360,7 @@ export async function runDatabaseMigrations(): Promise<void> {
  * 2. Executa provisionamento idempotente de dados iniciais (Seed)
  */
 export async function runInitialSeed(): Promise<void> {
-  console.log('🌱 [Seed] Provisionando usuário administrador, catálogo oficial de normas e modelos de IA...');
+  migrationLogger.info('🌱 [Seed] Provisionando usuário administrador, catálogo oficial de normas e modelos de IA...');
 
   // 2.1 Usuário Administrador Oficial (Hardening T01 / Regra 6.1)
   const isProduction = process.env.NODE_ENV === 'production';
@@ -394,9 +396,9 @@ export async function runInitialSeed(): Promise<void> {
         role: 'ADMIN',
       },
     });
-    console.log(`✅ [Seed] Novo usuário administrador provisionado com sucesso: ${adminEmail}`);
+    migrationLogger.info(`✅ [Seed] Novo usuário administrador provisionado com sucesso: ${adminEmail}`);
   } else if (user) {
-    console.log(`ℹ️ [Seed] Administrador existente detectado (${adminEmail}). Preservando credenciais e configurações atuais.`);
+    migrationLogger.info(`ℹ️ [Seed] Administrador existente detectado (${adminEmail}). Preservando credenciais e configurações atuais.`);
   }
 
   // 2.2 Repositório de Normas Oficiais nas coleções normativas usadas pelo RAG
@@ -421,7 +423,7 @@ export async function runInitialSeed(): Promise<void> {
   // 2.4 Modelos de Inteligência Artificial Padrão no Banco
   const existingModelsCount = await prisma.aiModelConfig.count();
   if (existingModelsCount === 0) {
-    console.log('🤖 [Seed] Criando modelos de IA iniciais no MongoDB...');
+    migrationLogger.info('🤖 [Seed] Criando modelos de IA iniciais no MongoDB...');
     await prisma.aiModelConfig.createMany({
       data: [
         {
@@ -457,7 +459,7 @@ export async function runInitialSeed(): Promise<void> {
         },
       ],
     });
-    console.log('✅ [Seed] 3 modelos de IA provisionados com sucesso no banco.');
+    migrationLogger.info('✅ [Seed] 3 modelos de IA provisionados com sucesso no banco.');
   } else {
     // Atualização de referências a modelos descontinuados
     await prisma.aiModelConfig.updateMany({
@@ -514,21 +516,21 @@ export async function runDataIntegrityCheck(): Promise<void> {
   if (modelsCount === 0) {
     throw new Error('❌ [Integridade] Nenhum modelo de IA ativo ou configurado no banco de dados.');
   }
-  console.log('✨ [Integridade] Banco de dados consistente e validado com sucesso.');
+  migrationLogger.info('✨ [Integridade] Banco de dados consistente e validado com sucesso.');
 }
 
 /**
  * Orquestrador principal de inicialização e autocura do banco de dados
  */
 export async function runAutoMigrateAndSeed(): Promise<void> {
-  console.log('🌱 [AutoMigrate & Seed] Iniciando ciclo estruturado de banco de dados...');
+  migrationLogger.info('🌱 [AutoMigrate & Seed] Iniciando ciclo estruturado de banco de dados...');
   try {
     await runDatabaseMigrations();
     await runInitialSeed();
     await runDataIntegrityCheck();
-    console.log('✨ [AutoMigrate & Seed] Ciclo de bootstrap concluído com sucesso.');
+    migrationLogger.info('✨ [AutoMigrate & Seed] Ciclo de bootstrap concluído com sucesso.');
   } catch (error: any) {
-    console.error('❌ [AutoMigrate & Seed] Falha crítica de banco de dados:', error.message);
+    migrationLogger.error({ error: error.message }, '❌ [AutoMigrate & Seed] Falha crítica de banco de dados');
     throw error;
   }
 }

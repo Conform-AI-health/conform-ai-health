@@ -7,6 +7,7 @@ import { SystemLogRepository } from '../repositories/systemLogRepository.js';
 import { ScraperService } from './scraperService.js';
 import { formatExecutiveSummaryText } from '../shared/executiveSummaryFormatter.js';
 import { Client, ClientStatus, Role, ExtractionMode } from '@prisma/client';
+import { TenantScope, assertTenantScope } from '../shared/tenantScope.js';
 
 export interface ClientListQuery {
   page?: number;
@@ -73,7 +74,8 @@ export class ClientService {
   /**
    * Detalhes de uma clínica por ID com verificação de isolamento multi-tenant
    */
-  public static async getClientById(id: string, currentUser?: { role: string; clientId?: string | null }) {
+  public static async getClientById(id: string, currentUser: TenantScope | undefined) {
+    assertTenantScope(currentUser);
     if (currentUser?.role === 'CLIENT' && currentUser.clientId !== id) {
       throw new Error('TENANT_FORBIDDEN');
     }
@@ -280,7 +282,8 @@ export class ClientService {
   /**
    * Atualização de dados da clínica com validação de escopo
    */
-  public static async updateClient(id: string, data: any, currentUser?: { role: string; clientId?: string | null }) {
+  public static async updateClient(id: string, data: any, currentUser: TenantScope | undefined) {
+    assertTenantScope(currentUser);
     if (currentUser?.role === 'CLIENT' && currentUser.clientId !== id) {
       throw new Error('TENANT_FORBIDDEN');
     }
@@ -339,7 +342,8 @@ export class ClientService {
   /**
    * Histórico de dados de raspagem da clínica
    */
-  public static async listScrapedData(clientId: string, currentUser?: { role: string; clientId?: string | null }) {
+  public static async listScrapedData(clientId: string, currentUser: TenantScope | undefined) {
+    assertTenantScope(currentUser);
     if (currentUser?.role === 'CLIENT' && currentUser.clientId !== clientId) {
       throw new Error('TENANT_FORBIDDEN');
     }
