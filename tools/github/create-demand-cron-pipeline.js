@@ -129,7 +129,7 @@ async function main() {
     console.log(`📌 Item ${itemId} posicionado no [Backlog] (Estágio 1 OK)`);
 
     const fs = require('fs');
-    fs.writeFileSync('scripts/current-cron-item.json', JSON.stringify({ itemId, title: task.title }, null, 2));
+    fs.writeFileSync('tools/github/current-cron-item.json', JSON.stringify({ itemId, title: task.title }, null, 2));
   }
 }
 

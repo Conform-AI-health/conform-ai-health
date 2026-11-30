@@ -225,8 +225,8 @@ async function main() {
 
   // Grava itens criados em arquivo para referência nos scripts seguintes
   const fs = require('fs');
-  fs.writeFileSync('scripts/current-demand-items.json', JSON.stringify(createdItems, null, 2));
-  console.log('\n📄 IDs das tarefas salvos em scripts/current-demand-items.json');
+  fs.writeFileSync('tools/github/current-demand-items.json', JSON.stringify(createdItems, null, 2));
+  console.log('\n📄 IDs das tarefas salvos em tools/github/current-demand-items.json');
 }
 
 main().catch(err => {

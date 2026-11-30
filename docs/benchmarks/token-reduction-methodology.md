@@ -50,9 +50,9 @@ flowchart LR
     A["Raw HTML<br/>(150KB - 1.2MB)"] --> B["DOM Tree Parser<br/>(Cheerio / Puppeteer)"]
     B --> C["Purge Ruídos<br/>(script, style, nav, svg)"]
     C --> D["Extração Semântica<br/>(main, article, h1-h6, p)"]
-    D --> E["Turndown Markdown<br/>(Texto Estruturado)"]
+    D --> E["Conversão para Markdown<br/>(ScraperService.processHtml)"]
     E --> F["Clean Context<br/>(15KB - 45KB)"]
-    F -->|Economia 75% - 85%| G["LLM Prompt Engine<br/>(Gemini / Ollama)"]
+    F -->|Economia medida: 93,9%| G["LLM Prompt Engine<br/>(Gemini / Ollama)"]
 ```
 
 1. **Remoção de Tags Não-Textuais:** Expurgo sumário de `script`, `style`, `noscript`, `iframe`, `svg`, `canvas` e `link`.
@@ -62,16 +62,38 @@ flowchart LR
 
 ---
 
-## 4. Resultados Empíricos do Benchmark
+## 4. Resultados Medidos (reproduzíveis)
 
-Os testes empíricos conduzidos com 50 páginas de clínicas dermatológicas, odontológicas e cirúrgicas resultaram nas seguintes métricas consolidadas:
+O benchmark roda o mesmo pipeline de produção (`ScraperService.processHtml`, modo Cheerio) sobre a amostra pública de [`token-benchmark-urls.txt`](./token-benchmark-urls.txt):
 
-| Cenário de Teste | Tamanho Médio Bruto | Tamanho Médio Sanitizado | Tokens Brutos Médios | Tokens Sanitizados | Economia Média | Redução de Latência (P95) |
-|---|---|---|---|---|---|---|
-| **Landing Page Médica Padrão** | 245.8 KB | 28.4 KB | ~61.450 tokens | ~7.100 tokens | **88.4%** | -64% |
-| **Portal com Blog Clínico** | 680.2 KB | 72.1 KB | ~170.050 tokens | ~18.025 tokens | **89.4%** | -72% |
-| **Página Institucional Simples** | 98.4 KB | 14.2 KB | ~24.600 tokens | ~3.550 tokens | **85.5%** | -55% |
-| **Média Ponderada Global** | **341.4 KB** | **38.2 KB** | **~85.360 tokens** | **~9.550 tokens** | **87.8%** | **-63.6%** |
+```bash
+npm --prefix dashboard run benchmark:tokens                     # amostra padrão
+npm --prefix dashboard run benchmark:tokens -- --dir ./paginas  # arquivos .html salvos
+npm --prefix dashboard run benchmark:tokens -- --json           # saída em JSON
+```
+
+Resultado de 2026-11-30 (9 páginas):
+
+| Categoria | Fonte | HTML bruto (KB) | Markdown limpo (KB) | Tokens brutos | Tokens limpos | Economia |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: |
+| Hospital/Clínica | hospitalsiriolibanes.org.br | 281,5 | 16,4 | 72.070 | 4.203 | 94,2% |
+| Hospital/Clínica | www.rededorsaoluiz.com.br | 621,3 | 4,6 | 159.054 | 1.171 | 99,3% |
+| Hospital/Clínica | www.hcor.com.br | 177,5 | 9,3 | 45.435 | 2.371 | 94,8% |
+| Hospital/Clínica | www.beneficenciaportuguesa.com.br | 170,9 | 10,4 | 43.739 | 2.665 | 93,9% |
+| Laboratório/Diagnóstico | www.fleury.com.br | 249,7 | 7,7 | 63.928 | 1.966 | 96,9% |
+| Laboratório/Diagnóstico | www.dasa.com.br | 186 | 2,7 | 47.620 | 698 | 98,5% |
+| Portal regulatório | portal.cfm.org.br | 191,2 | 4,1 | 48.942 | 1.056 | 97,8% |
+| Portal regulatório | www.gov.br | 569,3 | 3,9 | 145.731 | 996 | 99,3% |
+| Norma (HTML) | www.planalto.gov.br | 303 | 107,5 | 77.563 | 27.513 | 64,5% |
+| **Total (ponderado)** | 9 páginas | | | **704.082** | **42.639** | **93,9%** |
+
+Média por página: 93,2% · Mediana: 96,9%.
+
+**Como ler esses números**
+- Páginas de texto denso (leis, resoluções) economizam menos (64,5% na LGPD), porque quase todo o conteúdo é relevante.
+- Sites institucionais economizam mais de 93%, porque a maior parte do HTML é script, estilo e navegação.
+- SPAs renderizadas no navegador (ex.: hospitalmoinhos.org.br) entregam ao Cheerio só o shell da aplicação. Elas ficam fora da amostra e devem ser medidas no modo Puppeteer.
+- Os números mudam conforme os sites mudam. Rode o comando para obter a medição do dia.
 
 ---
 
