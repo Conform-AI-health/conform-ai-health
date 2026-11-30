@@ -71,4 +71,25 @@ export class AgentRepository {
       where: { id },
     });
   }
+
+  public static findPromptVersionCatalog() {
+    return prisma.agentModule.findMany({
+      select: {
+        id: true,
+        name: true,
+        targetUrl: true,
+        clientId: true,
+        version: true,
+        regulatoryFramework: true,
+        systemPrompt: true,
+        tags: true,
+        updatedAt: true,
+      },
+      orderBy: { updatedAt: 'desc' },
+    });
+  }
+
+  public static findAll(where: Prisma.AgentModuleWhereInput): Promise<AgentModule[]> {
+    return prisma.agentModule.findMany({ where });
+  }
 }

@@ -179,4 +179,35 @@ export class ReportRepository {
     });
     return Array.from(new Set(rows.map((r) => r.auditReportId).filter(Boolean)));
   }
+
+  public static findRecentCompletedForTelemetry(take: number) {
+    return prisma.auditReport.findMany({
+      where: { status: 'COMPLETED' },
+      orderBy: { createdAt: 'desc' },
+      take,
+      include: {
+        client: {
+          select: { name: true, tradeName: true, crmResponsavel: true, crmUf: true },
+        },
+        violations: {
+          select: { id: true, severity: true, resolved: true, normCode: true },
+        },
+      },
+    });
+  }
+
+  public static findViolationsByClient(clientId: string) {
+    return prisma.violation.findMany({
+      where: {
+        auditReport: { clientId },
+      },
+      select: {
+        normCode: true,
+        normArticle: true,
+        severity: true,
+        resolved: true,
+        createdAt: true,
+      },
+    });
+  }
 }

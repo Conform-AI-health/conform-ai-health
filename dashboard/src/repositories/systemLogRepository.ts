@@ -38,4 +38,27 @@ export class SystemLogRepository {
       return null;
     }
   }
+
+  public static insert(data: Prisma.SystemLogCreateInput): Promise<SystemLog> {
+    return prisma.systemLog.create({ data });
+  }
+
+  public static findRecent(take: number): Promise<SystemLog[]> {
+    return prisma.systemLog.findMany({
+      orderBy: { createdAt: 'desc' },
+      take,
+    });
+  }
+
+  public static findPage(skip: number, take: number): Promise<SystemLog[]> {
+    return prisma.systemLog.findMany({
+      skip,
+      take,
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  public static count(): Promise<number> {
+    return prisma.systemLog.count();
+  }
 }

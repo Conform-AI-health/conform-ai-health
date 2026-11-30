@@ -4,3 +4,6 @@ export { AgentRepository } from './agentRepository.js';
 export { ModelRepository } from './modelRepository.js';
 export { ReportRepository } from './reportRepository.js';
 export { SystemLogRepository } from './systemLogRepository.js';
+export { NormRepository } from './normRepository.js';
+export { ScrapedPageRepository } from './scrapedPageRepository.js';
+export { DatabaseRepository } from './databaseRepository.js';

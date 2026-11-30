@@ -67,6 +67,7 @@ const envSchema = z
     SSRF_ALLOWED_HOSTS: z.string().optional().default(''),
     AI_INVOCATION_CACHE_ENABLED: z.enum(['true', 'false']).default('true'),
     AI_INVOCATION_CACHE_TTL_SECONDS: z.coerce.number().int().positive().default(86400),
+    SYSTEM_LOG_RETENTION_DAYS: z.coerce.number().int().nonnegative().default(90),
     DISTRIBUTED_RESILIENCE: z.enum(['true', 'false']).default('true'),
     MCP_SERVER_URL: z.string().optional().default('http://localhost:8080/mcp'),
     CORS_ORIGIN: z.string().default('http://localhost:5173'),
