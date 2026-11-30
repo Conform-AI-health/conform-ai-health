@@ -270,6 +270,29 @@ export function stopWorkerHealthServer(): Promise<void> {
   });
 }
 
+const AUDIT_JOB_TIMEOUT_MS = Number(process.env.AUDIT_JOB_TIMEOUT_MS) || 6 * 60 * 1000;
+const activeTargetChains = new Map<string, Promise<unknown>>();
+
+async function runSerializedByTarget<T>(targetKey: string, fn: () => Promise<T>): Promise<T> {
+  const prev = activeTargetChains.get(targetKey) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = prev.catch(() => {}).then(() => gate);
+  activeTargetChains.set(targetKey, chained);
+
+  await prev.catch(() => {});
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (activeTargetChains.get(targetKey) === chained) {
+      activeTargetChains.delete(targetKey);
+    }
+  }
+}
+
 export function startAuditWorker() {
   initTracing(process.env.SERVICE_NAME || 'conformia-worker');
   initDistributedResilience();
@@ -326,15 +349,37 @@ export function startAuditWorker() {
                   'Iniciando processamento de auditoria'
                 );
 
-                const result = await AuditExecutionService.execute({
-                  auditReportId,
-                  clientId,
-                  targetUrl,
-                  extractionMode,
-                  agentModuleId,
-                  skill,
-                  auth,
-                  jobId: job.id,
+                const targetKey = agentModuleId || targetUrl || auditReportId;
+                const result = await runSerializedByTarget(targetKey, async () => {
+                  let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+                  try {
+                    return await Promise.race([
+                      AuditExecutionService.execute({
+                        auditReportId,
+                        clientId,
+                        targetUrl,
+                        extractionMode,
+                        agentModuleId,
+                        skill,
+                        auth,
+                        jobId: job.id,
+                      }),
+                      new Promise<never>((_, reject) => {
+                        timeoutHandle = setTimeout(() => {
+                          reject(
+                            new Error(
+                              `[WORKER_JOB_TIMEOUT] Execução da auditoria excedeu o limite máximo de ${Math.round(
+                                AUDIT_JOB_TIMEOUT_MS / 1000
+                              )}s para ${targetUrl}`
+                            )
+                          );
+                        }, AUDIT_JOB_TIMEOUT_MS);
+                        timeoutHandle.unref?.();
+                      }),
+                    ]);
+                  } finally {
+                    if (timeoutHandle) clearTimeout(timeoutHandle);
+                  }
                 });
 
                 workerMetrics.completedTotal++;
@@ -354,17 +399,42 @@ export function startAuditWorker() {
     {
       connection: getRedisConnection(),
       concurrency: 3,
+      lockDuration: 5 * 60 * 1000,
+      stalledInterval: 60 * 1000,
+      maxStalledCount: 1,
     }
   );
 
   worker.on('completed', () => publishTelemetryEvent('AUDIT_COMPLETED'));
 
-  worker.on('failed', (job, err) => {
+  worker.on('failed', async (job, err) => {
     publishTelemetryEvent('AUDIT_FAILED');
     workerLog.error(
       { jobId: job?.id, auditReportId: job?.data?.auditReportId, err },
       `Job falhou definitivamente: ${err.message}`
     );
+
+    const reportId = job?.data?.auditReportId;
+    const maxAttempts = job?.opts?.attempts ?? 1;
+    const exhausted =
+      !job || (job.attemptsMade ?? 0) >= maxAttempts || err?.name === 'UnrecoverableError';
+
+    if (reportId && exhausted) {
+      try {
+        await prisma.auditReport.updateMany({
+          where: { id: reportId, status: { in: ['PENDING', 'RUNNING'] } },
+          data: {
+            status: 'FAILED',
+            summary: `Auditoria interrompida na fila de processamento: ${err.message}`.slice(0, 1000),
+          },
+        });
+      } catch (dbErr: any) {
+        workerLog.warn(
+          { auditReportId: reportId, err: dbErr },
+          `Não foi possível marcar auditReport órfão como FAILED: ${dbErr.message}`
+        );
+      }
+    }
   });
 
   worker.on('error', (err) => {

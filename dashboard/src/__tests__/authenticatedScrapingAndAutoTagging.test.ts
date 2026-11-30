@@ -960,5 +960,28 @@ describe('🧪 Suíte de Testes: Autenticação de Scraping, Telemetria e Auto-T
       expect(pubNorm).toBeDefined();
       expect(pubNorm?.relevanceScore).toBeGreaterThan(0);
     });
+
+    it('discoverPrioritizedInternalLinks deve ignorar streams binários (/documento/37, /documento/37/visualizar, labels PDF) preservando rotas HTML (/caso/22, /regulatoria/guia/10, /documentos)', () => {
+      const base = 'http://portal-clinico.med.br:5000/caso/22';
+      const links = ScraperService.discoverPrioritizedInternalLinks(base, [
+        { href: '/regulatoria/guia/10', text: 'Conferir evidências e critérios' },
+        { href: '/documento/37', text: 'Laudo anexado' },
+        { href: '/documento/37/visualizar', text: 'Visualizar documento' },
+        { href: '/anexo/12', text: 'Pedido médico' },
+        { href: '/relatorio/99', text: 'Baixar PDF' },
+        { href: '/documentos', text: 'Central de Documentos' },
+        { href: '/caso/20', text: 'SIGO-B02-AURORA', inTableRow: true },
+      ]);
+
+      const urls = links.map((l) => l.url);
+      expect(urls).toContain('http://portal-clinico.med.br:5000/caso/20');
+      expect(urls).toContain('http://portal-clinico.med.br:5000/regulatoria/guia/10');
+      expect(urls).toContain('http://portal-clinico.med.br:5000/documentos');
+
+      expect(urls).not.toContain('http://portal-clinico.med.br:5000/documento/37');
+      expect(urls).not.toContain('http://portal-clinico.med.br:5000/documento/37/visualizar');
+      expect(urls).not.toContain('http://portal-clinico.med.br:5000/anexo/12');
+      expect(urls).not.toContain('http://portal-clinico.med.br:5000/relatorio/99');
+    });
   });
 });

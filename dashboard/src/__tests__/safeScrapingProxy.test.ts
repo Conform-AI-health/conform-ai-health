@@ -1,4 +1,5 @@
 import http from 'http';
+import net from 'net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { startSafeScrapingProxy } from '../shared/safeScrapingProxy.js';
 
@@ -50,5 +51,32 @@ describe('safe scraping proxy', () => {
     expect(response.statusCode).toBe(403);
     expect(response.body).toContain('bloqueado');
     expect(targetRequests).toBe(0);
+  });
+
+  it('closes promptly without hanging when raw/half-open sockets remain connected and supports idempotent close()', async () => {
+    proxy = await startSafeScrapingProxy();
+
+    // Abre múltiplos sockets TCP ociosos/half-open simulando túneis residuais do Chromium
+    const sockets: net.Socket[] = [];
+    for (let i = 0; i < 3; i++) {
+      const sock = net.connect({ host: '127.0.0.1', port: proxy.port });
+      sock.on('error', () => {});
+      await new Promise<void>((resolve) => {
+        sock.once('connect', () => resolve());
+        sock.once('error', () => resolve());
+      });
+      sockets.push(sock);
+    }
+
+    const startMs = Date.now();
+    await proxy.close();
+    // Segunda chamada idempotente não deve rejeitar nem travar
+    await expect(proxy.close()).resolves.toBeUndefined();
+    const elapsedMs = Date.now() - startMs;
+
+    expect(elapsedMs).toBeLessThan(2000);
+    for (const s of sockets) {
+      s.destroy();
+    }
   });
 });

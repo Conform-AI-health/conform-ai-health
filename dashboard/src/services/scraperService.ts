@@ -1189,7 +1189,9 @@ export class ScraperService {
 
     const blockedPathPattern =
       /(?:^|\/)(logout|logoff|signout|sign-out|sair|desconectar|encerrar|login|signin|sign-in|entrar|forgot-password|reset-password)(?:$|\/|\?)/i;
-    const blockedBinaryViewerPattern = /\/(?:download|exportar|imprimir)(?:$|\/|\?)/i;
+    const blockedBinaryViewerPattern =
+      /\/(?:download|exportar|imprimir)(?:$|\/|\?)|\/(?:documento|anexo|arquivo)s?\/\d+(?:\/(?:visualizar|download|stream|raw))?(?:$|\/|\?)/i;
+    const blockedBinaryLabelPattern = /\b(?:baixar\s+pdf|download\s+pdf|abrir\s+pdf)\b|\(\s*pdf\s*\)\s*$/i;
     const blockedQueryPattern = /(?:\?|&)(action|do|cmd)=(logout|logoff|sair|delete|remove|excluir)/i;
     const sortOnlyQueryPattern = /(?:\?|&)ordem_sla=/i;
     const blockedTextPattern =
@@ -1213,7 +1215,7 @@ export class ScraperService {
       }
       if (item.inTableHeader) continue;
       const cleanLabel = String(item.text || '').trim().replace(/\s+/g, ' ');
-      if (cleanLabel && blockedTextPattern.test(cleanLabel)) {
+      if (cleanLabel && (blockedTextPattern.test(cleanLabel) || blockedBinaryLabelPattern.test(cleanLabel))) {
         continue;
       }
 
@@ -1634,6 +1636,39 @@ export class ScraperService {
     // Importação dinâmica para evitar travar se puppeteer não estiver em ambiente headless restrito
     let browser: any = null;
     let safeProxy: Awaited<ReturnType<typeof startSafeScrapingProxy>> | null = null;
+    const closeBrowserAndProxy = async (): Promise<void> => {
+      if (browser) {
+        const b = browser;
+        browser = null;
+        try {
+          await Promise.race([
+            Promise.resolve(b.close()),
+            new Promise<void>((resolve) => {
+              const t = setTimeout(() => {
+                try {
+                  b.process?.()?.kill?.('SIGKILL');
+                } catch {
+                  // Ignora falha ao forçar kill do Chromium
+                }
+                resolve();
+              }, 5000);
+              t.unref?.();
+            }),
+          ]);
+        } catch {
+          try {
+            b.process?.()?.kill?.('SIGKILL');
+          } catch {
+            // Ignora falha ao forçar kill do Chromium
+          }
+        }
+      }
+      if (safeProxy) {
+        const sp = safeProxy;
+        safeProxy = null;
+        await sp.close().catch(() => {});
+      }
+    };
     try {
       const puppeteerModule = await import('puppeteer');
       const puppeteer = puppeteerModule.default || puppeteerModule;
@@ -2230,8 +2265,7 @@ export class ScraperService {
           timestamp: new Date().toISOString(),
         });
 
-        await browser.close();
-        await safeProxy.close();
+        await closeBrowserAndProxy();
         return {
           ...landingResult,
           url,
@@ -2436,10 +2470,20 @@ export class ScraperService {
           console.log(
             `🧭 [Puppeteer] [NAVIGATION] Varrendo tela [${collectedPages.length + 1}/${collectedPages.length + 1 + queue.length}] (${nextItem.origin}): ${nextUrl}`
           );
-          const subResp = await page.goto(nextUrl, {
-            waitUntil: 'networkidle2',
-            timeout: 20000,
-          });
+          let subResp: any = null;
+          try {
+            subResp = await page.goto(nextUrl, {
+              waitUntil: 'networkidle2',
+              timeout: 20000,
+            });
+          } catch (gotoErr: any) {
+            // Se o timeout de networkidle2 ocorreu mas o DOM da subpágina já carregou, aproveita a renderização obtida
+            const landedOnTarget =
+              this.normalizeCrawlUrl(page.url()) === this.normalizeCrawlUrl(nextUrl);
+            if (!landedOnTarget) {
+              throw gotoErr;
+            }
+          }
           if (typeof page.waitForNetworkIdle === 'function') {
             await page.waitForNetworkIdle({ idleTime: 400, timeout: 4000 }).catch(() => {});
           }
@@ -2448,6 +2492,12 @@ export class ScraperService {
             subResp?.headers?.()?.['content-type'] || ''
           ).toLowerCase();
           if (respContentType.includes('application/pdf') || respContentType.includes('octet-stream')) {
+            await this.emitTelemetryEvent({
+              type: 'NAVIGATION_WARN',
+              url: nextUrl,
+              reason: `Stream binário (${respContentType}) ignorado na varredura HTML`,
+              timestamp: new Date().toISOString(),
+            });
             continue;
           }
 
@@ -2547,8 +2597,7 @@ export class ScraperService {
         }
       }
 
-      await browser.close();
-      await safeProxy.close();
+      await closeBrowserAndProxy();
 
       const consolidated = this.consolidateMultiPageResults(url, collectedPages, 'PUPPETEER', {
         authSuccess,
@@ -2571,8 +2620,7 @@ export class ScraperService {
 
       return consolidated;
     } catch (err: any) {
-      if (browser) await browser.close();
-      if (safeProxy) await safeProxy.close();
+      await closeBrowserAndProxy();
       if (err.message && err.message.includes('SSRF bloqueado')) {
         throw err;
       }
