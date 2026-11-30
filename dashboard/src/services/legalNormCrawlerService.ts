@@ -1311,7 +1311,7 @@ export class LegalNormCrawlerService {
     let currentSecao: string | null = null;
     let currentArticleHeader: string | null = null;
     let currentArticleLines: string[] = [];
-    let preambleLines: string[] = [];
+    const preambleLines: string[] = [];
 
     const rawArticleBlocks: {
       path: string[];

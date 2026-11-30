@@ -58,7 +58,7 @@ export const Tooltip: React.FC<TooltipProps> = ({
 
     // Alinhamento horizontal centralizado no elemento âncora
     const anchorCenterX = rect.left + rect.width / 2;
-    let left = anchorCenterX - tooltipWidth / 2;
+    const left = anchorCenterX - tooltipWidth / 2;
 
     // Evita corte nas bordas laterais da tela (viewport clamping)
     const margin = 12;

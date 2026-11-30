@@ -188,6 +188,7 @@ A pipeline do GitHub Actions roda os mesmos gates que devem passar localmente an
 
 ```bash
 npm run typecheck   # tsc no backend e no frontend
+npm run lint        # ESLint (backend + frontend), sem aumentar o número de avisos
 npm test            # Vitest: mais de 440 testes (backend + frontend)
 npm run build
 ```

@@ -289,7 +289,7 @@ describe('📊 Observabilidade (Pino + LGPD Redact + OTel W3C) & Releases Imutá
       expect(ciContent).toMatch(/sha-\$\{SHORT_SHA\}/);
       expect(ciContent).toMatch(/environment:\s*production/);
       expect(ciContent).toMatch(/needs:\s*\[build-docker-images\]/);
-      expect(ciContent).not.toMatch(/^  deploy-staging:/m);
+      expect(ciContent).not.toMatch(/^ {2}deploy-staging:/m);
       expect(ciContent).not.toMatch(/dashboard-api:latest/);
       expect(ciContent).not.toMatch(/dashboard-api:1\.0\.0/);
 
