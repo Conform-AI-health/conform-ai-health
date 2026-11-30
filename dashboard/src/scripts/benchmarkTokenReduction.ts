@@ -109,12 +109,14 @@ async function main() {
   const fileIdx = args.indexOf('--file');
   const urlArgs = args.filter((a) => /^https?:\/\//.test(a));
   const defaultList = path.resolve(__dirname, '../../../docs/benchmarks/token-benchmark-urls.txt');
+  // `npm --prefix dashboard run` troca o cwd; caminhos relativos partem de onde o comando foi chamado.
+  const callerDir = process.env.INIT_CWD || process.cwd();
 
   const samples: TokenBenchmarkSample[] = [];
   const failures: string[] = [];
 
   if (dirIdx >= 0) {
-    const dir = path.resolve(args[dirIdx + 1]);
+    const dir = path.resolve(callerDir, args[dirIdx + 1]);
     for (const name of fs.readdirSync(dir).filter((f) => /\.html?$/i.test(f)).sort()) {
       const html = fs.readFileSync(path.join(dir, name), 'utf8');
       const r = ScraperService.processHtml(`file://${name}`, html, 'CHEERIO' as any);
@@ -123,7 +125,7 @@ async function main() {
   } else {
     const targets = urlArgs.length
       ? urlArgs.map((url) => ({ category: 'URL', url }))
-      : parseUrlList(fileIdx >= 0 ? path.resolve(args[fileIdx + 1]) : defaultList);
+      : parseUrlList(fileIdx >= 0 ? path.resolve(callerDir, args[fileIdx + 1]) : defaultList);
     for (const { category, url } of targets) {
       try {
         const resp = await safeHttpGet(url, { headers: DEFAULT_BROWSER_HEADERS, timeout: 20000, retries: 1 });
