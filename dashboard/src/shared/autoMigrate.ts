@@ -255,7 +255,13 @@ export async function ensureSystemLogRetention(retentionDays = env.SYSTEM_LOG_RE
 
   try {
     if (!retentionDays || retentionDays <= 0) {
-      await prisma.$runCommandRaw({ dropIndexes: 'system_logs', index: SYSTEM_LOG_TTL_INDEX_NAME }).catch(() => {});
+      try {
+        await prisma.$runCommandRaw({ dropIndexes: 'system_logs', index: SYSTEM_LOG_TTL_INDEX_NAME });
+        migrationLogger.info('Retenção de system_logs desativada');
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (!/index not found|IndexNotFound|ns not found|NamespaceNotFound/i.test(message)) throw err;
+      }
       return;
     }
 

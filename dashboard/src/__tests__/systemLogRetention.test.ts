@@ -44,6 +44,12 @@ describe('retenção de system_logs (índice TTL)', () => {
     expect(prisma.$runCommandRaw).toHaveBeenCalledWith({ dropIndexes: 'system_logs', index: SYSTEM_LOG_TTL_INDEX_NAME });
   });
 
+  it('ignora a remoção quando o índice TTL não existe', async () => {
+    vi.mocked(prisma.$runCommandRaw).mockRejectedValueOnce(new Error('index not found with name [idx_system_logs_ttl]'));
+
+    await expect(ensureSystemLogRetention(0)).resolves.toBeUndefined();
+  });
+
   it('não interrompe o bootstrap se o MongoDB recusar o comando', async () => {
     vi.mocked(prisma.$runCommandRaw).mockRejectedValue(new Error('not authorized'));
 
